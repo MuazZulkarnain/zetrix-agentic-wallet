@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { originOf, verifierOrigin } from '../x401-audience'
+import { originOf, verifierOrigin, assertChallengeTargetsVerifier } from '../x401-audience'
+import { ProveRefusal } from '../orchestrator/prove-refusal'
 
 /** The audience is the origin of the verifier this wallet is configured to present to, never what a challenge says. */
 describe('originOf', () => {
@@ -46,5 +47,68 @@ describe('verifierOrigin: the verifier the wallet presents to', () => {
   it('is not influenced by anything in a challenge: it takes no challenge at all', () => {
     // the function's whole input is the wallet's configuration; a challenge naming another host cannot change the answer
     expect(verifierOrigin.length).toBe(1)
+  })
+})
+
+/** A challenge may name any verifier; the wallet answers only one aimed at the verifier in its own config. */
+describe('assertChallengeTargetsVerifier', () => {
+  const ORIGIN = 'https://avg.test'
+  const enc = (o: unknown) => Buffer.from(JSON.stringify(o), 'utf8').toString('base64url')
+  const codeOf = (header: string, origin = ORIGIN): string | undefined => {
+    try {
+      assertChallengeTargetsVerifier(header, origin)
+      return undefined
+    } catch (err) {
+      expect(err).toBeInstanceOf(ProveRefusal)
+      return (err as ProveRefusal).code
+    }
+  }
+
+  it('passes when request_uri is on the configured origin', () => {
+    expect(codeOf(enc({ request_id: 'r1', request_uri: 'https://avg.test/v1/presentation/r1' }))).toBeUndefined()
+  })
+
+  it('passes when the configured base has a path and request_uri shares only its origin', () => {
+    // the configured base https://avg.test/api has origin https://avg.test; only the origin is compared
+    expect(codeOf(enc({ request_id: 'r1', request_uri: 'https://AVG.test:443/other/v1/presentation/r1' }))).toBeUndefined()
+  })
+
+  it('passes when the challenge names no address at all: the client uses the configured base', () => {
+    expect(codeOf(enc({ request_id: 'r1' }))).toBeUndefined()
+  })
+
+  it('UNTRUSTED_VERIFIER when request_uri is https://attacker.example/v1/presentation/<id>', () => {
+    expect(codeOf(enc({ request_id: 'r1', request_uri: 'https://attacker.example/v1/presentation/r1' }))).toBe('UNTRUSTED_VERIFIER')
+  })
+
+  it('UNTRUSTED_VERIFIER when only verification_data.requestUri is foreign', () => {
+    const header = enc({
+      request_id: 'r1',
+      request_uri: 'https://avg.test/v1/presentation/r1',
+      verification_data: { requestUri: 'https://attacker.example/v1/presentation/r1' },
+    })
+    expect(codeOf(header)).toBe('UNTRUSTED_VERIFIER')
+  })
+
+  it('UNTRUSTED_VERIFIER when the address is not an http(s) URL', () => {
+    expect(codeOf(enc({ request_id: 'r1', request_uri: 'javascript:alert(1)' }))).toBe('UNTRUSTED_VERIFIER')
+  })
+
+  it('the refusal names the challenge host, not the configured one', () => {
+    try {
+      assertChallengeTargetsVerifier(enc({ request_id: 'r1', request_uri: 'https://attacker.example/x' }), ORIGIN)
+    } catch (err) {
+      expect((err as Error).message).toMatch(/attacker\.example/)
+      expect((err as Error).message).not.toMatch(/avg\.test/)
+      return
+    }
+    throw new Error('expected a refusal')
+  })
+
+  it('INVALID_PROOF_REQUEST for non-base64 and for JSON without request_id', () => {
+    expect(codeOf('%%% not base64 %%%')).toBe('INVALID_PROOF_REQUEST')
+    expect(codeOf(Buffer.from('not json', 'utf8').toString('base64url'))).toBe('INVALID_PROOF_REQUEST')
+    expect(codeOf(enc({ request_uri: 'https://avg.test/v1/presentation/r1' }))).toBe('INVALID_PROOF_REQUEST')
+    expect(codeOf(enc(['r1']))).toBe('INVALID_PROOF_REQUEST')
   })
 })

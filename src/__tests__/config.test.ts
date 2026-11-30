@@ -72,6 +72,91 @@ describe('node connection scheme', () => {
   })
 })
 
+describe('REGISTRY_BASE_URL', () => {
+  // The Zetrix Registry search_registry reads. It hands agents endpoints, so a configured one must be https.
+  const warn = () => vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+
+  it('defaults to the UAT registry on testnet and the production registry on mainnet', () => {
+    expect(loadConfig(base).registryBaseUrl).toBe('https://agent-registry.myegdev2.com')
+    expect(loadConfig({ ...base, ZETRIX_NETWORK: 'zetrix:mainnet' }).registryBaseUrl).toBe('https://agent-registry.zetrix.com')
+  })
+
+  it('takes an https override and strips the trailing slash', () => {
+    expect(loadConfig({ ...base, REGISTRY_BASE_URL: 'https://reg.example/' }).registryBaseUrl).toBe('https://reg.example')
+    expect(loadConfig({ ...base, REGISTRY_BASE_URL: 'http://localhost:3200' }).registryBaseUrl).toBe('http://localhost:3200')
+  })
+
+  it.each(['http://reg.example', 'not a url'])('ignores %s with a warning and keeps the network default', (url) => {
+    const w = warn()
+    const c = loadConfig({ ...base, REGISTRY_BASE_URL: url })
+    expect(c.registryBaseUrl).toBe('https://agent-registry.myegdev2.com')
+    expect(w.mock.calls.map((x) => String(x[0])).join('')).toMatch(/REGISTRY_BASE_URL/)
+    w.mockRestore()
+  })
+})
+
+describe('AVG_BASE_URL', () => {
+  // The verification gateway this wallet presents to. When set it becomes the verifier everywhere downstream, so the
+  // URL must be https (plain http only for a loopback host, for local testing against a stand-in gateway).
+  const warn = () => vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+  const stderr = (w: ReturnType<typeof warn>) => w.mock.calls.map((c) => String(c[0])).join('')
+
+  it('accepts an https gateway, strips the trailing slash, and makes it the verifier', () => {
+    const w = warn()
+    const c = loadConfig({ ...base, AVG_BASE_URL: 'https://avg.example/api/' })
+    expect(c.avgBaseUrl).toBe('https://avg.example/api')
+    expect(c.oid4vpBaseUrl).toBe('https://avg.example/api')
+    expect(w).not.toHaveBeenCalled()
+    w.mockRestore()
+  })
+
+  it('accepts plain http for a loopback host', () => {
+    const c = loadConfig({ ...base, AVG_BASE_URL: 'http://localhost:3100' })
+    expect(c.avgBaseUrl).toBe('http://localhost:3100')
+    expect(c.oid4vpBaseUrl).toBe('http://localhost:3100')
+  })
+
+  it.each(['http://avg.example', 'ftp://x', 'not a url'])('ignores %s with a warning and falls back to the gateway for the network', (url) => {
+    const w = warn()
+    const c = loadConfig({ ...base, AVG_BASE_URL: url })
+    expect(c.avgBaseUrl).toBe('https://avg.myegdev2.com')
+    expect(c.oid4vpBaseUrl).toBe('https://avg.myegdev2.com')
+    expect(stderr(w)).toMatch(/AVG_BASE_URL/)
+    w.mockRestore()
+  })
+
+  it('wins over OID4VP_BASE_URL and says so', () => {
+    const w = warn()
+    const c = loadConfig({ ...base, OID4VP_BASE_URL: 'https://old-verifier.example', AVG_BASE_URL: 'https://avg.example' })
+    expect(c.oid4vpBaseUrl).toBe('https://avg.example')
+    expect(stderr(w)).toMatch(/OID4VP_BASE_URL/)
+    w.mockRestore()
+  })
+
+  it('defaults to the gateway for the network when unset: avg.myegdev2.com on testnet, avg.zetrix.com on mainnet', () => {
+    const t = loadConfig(base)
+    expect(t.avgBaseUrl).toBe('https://avg.myegdev2.com')
+    expect(t.oid4vpBaseUrl).toBe('https://avg.myegdev2.com')
+    const m = loadConfig({ ...base, ZETRIX_NETWORK: 'zetrix:mainnet' })
+    expect(m.avgBaseUrl).toBe('https://avg.zetrix.com')
+    expect(m.oid4vpBaseUrl).toBe('https://avg.zetrix.com')
+  })
+
+  it('ignores an OID4VP_BASE_URL that is not https (or http on localhost) and says so', () => {
+    const w = warn()
+    const c = loadConfig({ ...base, OID4VP_BASE_URL: 'http://verifier.example/api' })
+    expect(c.oid4vpBaseUrl).toBe('https://avg.myegdev2.com')
+    expect(stderr(w)).toMatch(/OID4VP_BASE_URL must be https/)
+    w.mockRestore()
+  })
+
+  it('an explicit OID4VP_BASE_URL still wins over the default gateway, so a deployment pinned to another verifier keeps it', () => {
+    const c = loadConfig({ ...base, OID4VP_BASE_URL: 'https://verifier.custom.com/api' })
+    expect(c.oid4vpBaseUrl).toBe('https://verifier.custom.com/api')
+    expect(c.avgBaseUrl).toBeUndefined()
+  })
+})
+
 describe('POLICY_WRITE_URL', () => {
   // The owner's HSM password rides in the body of the paid-write calls, so an override has to be https
   // (plain http only for a loopback host). A rejected override is a warning and no URL, never the default.
@@ -113,7 +198,9 @@ describe('loadConfig', () => {
     const cfg = loadConfig(base)
     expect(cfg).toEqual({
       walletBeUrl: 'https://wallet-api-sandbox.zetrix.com/server',
-      oid4vpBaseUrl: undefined,
+      oid4vpBaseUrl: 'https://avg.myegdev2.com',
+      avgBaseUrl: 'https://avg.myegdev2.com',
+      registryBaseUrl: 'https://agent-registry.myegdev2.com',
       mbiBaseUrl: 'https://mbi-vc-sandbox.zetrix.com',
       network: 'zetrix:testnet',
       zetrixAddress: undefined,
@@ -142,26 +229,12 @@ describe('loadConfig', () => {
       paymentCapsExplicit: false,
       stateDir: join(homedir(), '.agentic-wallet-mcp'),
       ssivcBaseUrl: 'https://ssivc-api-uat.myegdev2.com/api',
-      aiBirthcertVerifiedTemplateId: 'did:zid:9641ee92552e9bcec672f300b071ff86d340ac78c83c225e95971cab8108fb80',
-      aiDelegationTemplateId: 'did:zid:1724245eb96cb0092c3ae354a68d9e21466aa5ef3e74019f4cfc7554b28cf1a9',
-      aiPolicyTemplateId: 'did:zid:d3e08efbeea484bcb21483b269230f250abb34d097e88ef22059b0aafbce6ce9',
+      aiBirthcertVerifiedTemplateId: 'did:zid:6275ce616055a44632c86aeea9176232fb24f9a6c6d4fe0cf7c3f5de97ad2da4',
       gasPreference: 'sponsored',
       maxSettlementAttempts: 20,
       settlementWaitBudgetMs: 90_000,
       settlementStuckAfterMs: 86_400_000,
     })
-  })
-
-  it('defaults the AI Delegation and AI Policy templateIds on testnet only, and honours an override', () => {
-    expect(loadConfig(base).aiDelegationTemplateId).toBe('did:zid:1724245eb96cb0092c3ae354a68d9e21466aa5ef3e74019f4cfc7554b28cf1a9')
-    expect(loadConfig(base).aiPolicyTemplateId).toBe('did:zid:d3e08efbeea484bcb21483b269230f250abb34d097e88ef22059b0aafbce6ce9')
-    // Not deployed on mainnet: nothing is guessed there.
-    const main = loadConfig({ ...base, ZETRIX_NETWORK: 'zetrix:mainnet' } as NodeJS.ProcessEnv)
-    expect(main.aiDelegationTemplateId).toBeUndefined()
-    expect(main.aiPolicyTemplateId).toBeUndefined()
-    const set = loadConfig({ ...base, ZETRIX_NETWORK: 'zetrix:mainnet', AI_DELEGATION_TEMPLATE_ID: 'did:zid:d1', AI_POLICY_TEMPLATE_ID: 'did:zid:p1' } as NodeJS.ProcessEnv)
-    expect(set.aiDelegationTemplateId).toBe('did:zid:d1')
-    expect(set.aiPolicyTemplateId).toBe('did:zid:p1')
   })
 
   it('defaults stateDir to ~/.agentic-wallet-mcp', () => {
@@ -188,15 +261,18 @@ describe('loadConfig', () => {
     expect(loadConfig({ ...base, ZETRIX_NETWORK: 'zetrix:mainnet' } as NodeJS.ProcessEnv).aiBirthcertVerifiedTemplateId).toBe(
       MAINNET_AI_BIRTHCERT_VERIFIED_TEMPLATE_ID,
     )
-    expect(loadConfig(base).aiBirthcertVerifiedTemplateId).toBe('did:zid:9641ee92552e9bcec672f300b071ff86d340ac78c83c225e95971cab8108fb80')
+    expect(loadConfig(base).aiBirthcertVerifiedTemplateId).toBe('did:zid:6275ce616055a44632c86aeea9176232fb24f9a6c6d4fe0cf7c3f5de97ad2da4')
     expect(
       loadConfig({ ...base, ZETRIX_NETWORK: 'zetrix:mainnet', AI_BIRTHCERT_VERIFIED_TEMPLATE_ID: 'did:zid:custom' } as NodeJS.ProcessEnv)
         .aiBirthcertVerifiedTemplateId,
     ).toBe('did:zid:custom')
   })
 
-  it('still auto-derives the testnet Verified AI Birthcert templateId (confirmed on-chain)', () => {
+  it('auto-derives the testnet Verified Agent Cert 1.1.0 templateId (confirmed on-chain), not the retired Verified AI Birthcert', () => {
     expect(loadConfig(base).aiBirthcertVerifiedTemplateId).toBe(
+      'did:zid:6275ce616055a44632c86aeea9176232fb24f9a6c6d4fe0cf7c3f5de97ad2da4',
+    )
+    expect(loadConfig(base).aiBirthcertVerifiedTemplateId).not.toBe(
       'did:zid:9641ee92552e9bcec672f300b071ff86d340ac78c83c225e95971cab8108fb80',
     )
     expect(
@@ -237,9 +313,9 @@ describe('loadConfig', () => {
     expect(cfg.mbiBaseUrl).toBe('https://mbi.custom.com')
   })
 
-  it('leaves oid4vpBaseUrl undefined when unset (the x401 SDK derives it from network)', () => {
+  it('presents to the verification gateway for the network when neither OID4VP_BASE_URL nor AVG_BASE_URL is set', () => {
     const cfg = loadConfig(base)
-    expect(cfg.oid4vpBaseUrl).toBeUndefined()
+    expect(cfg.oid4vpBaseUrl).toBe('https://avg.myegdev2.com')
   })
 
   it('allows overriding OID4VP_BASE_URL with a custom URL, stripping the trailing slash', () => {

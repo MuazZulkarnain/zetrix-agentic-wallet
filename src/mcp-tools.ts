@@ -1,5 +1,5 @@
 /**
- * createTools — the 15 agent-facing tools.
+ * createTools — the 23 agent-facing tools.
  *
  * Pure wiring: each tool composes an orchestrator + config. The concrete deps
  * (X401Wallet, x402 payer, MBI + Wallet-BE sign/pay) are built in index.ts
@@ -25,10 +25,8 @@
  *   remove_policy                       — remove a deployed policy (free; lifts its limits; needs confirm)
  *   check_policy_write                  — resume a paid-for policy write or update from its receipt
  *   transfer_token                      — send native ZTX or any ZTP20 token to an address
- *   apply_delegation_vc                 — a main agent asks MBI for its AI Delegation Credential (no payment)
- *   apply_policy_vc                     — a main agent asks MBI for its AI Policy Credential (no payment)
- *   apply_sub_agent_policy_vc           — a main agent has MBI issue a policy credential to a sub-agent (x401, no payment)
- *   download_policy_vc                  — the sub-agent fetches that credential by its vcId, once
+ *   search_registry                     — free keyword search of the Zetrix Registry's listed services
+ *   get_registry_entry                  — free read of one listed registry entry and its agent card
  */
 
 import { aiBirthcertChoice } from './orchestrator/birthcert-choice.js'
@@ -36,10 +34,11 @@ import { access } from 'node:fs/promises'
 import type { X401Wallet } from 'x401-zetrix-client'
 import type { VcPresentInput } from './clients/mbi-vp-adapter.js'
 import { proveIdentity } from './orchestrator/prove.js'
-import type { AgentVcKind, ApplyAgentVcInput, ApplyAgentVcResult } from './orchestrator/agent-vc.js'
-import type { ApplySubAgentPolicyInput, ApplySubAgentPolicyResult, SubAgentProofResult } from './orchestrator/sub-agent-policy.js'
-import type { DownloadPolicyVcInput, DownloadPolicyVcResult } from './orchestrator/policy-download.js'
-import type { DelegationSuggestion } from './orchestrator/delegation-suggestion.js'
+import { selectPresentableCredential } from './orchestrator/present-credential.js'
+import { ProveRefusal } from './orchestrator/prove-refusal.js'
+import { assertChallengeTargetsVerifier, challengeRequestId, verifierOrigin } from './x401-audience.js'
+import { isExpiredRequestError, PROOF_REQUEST_EXPIRED_MESSAGE, type AvgPresentationClient } from './clients/avg-presentation-client.js'
+import { consentIdFor, consentQuestion, disclosedClaims, displayServiceName, personalClaims, revealSetFor } from './orchestrator/disclosure-consent.js'
 import {
   credentialId,
   describeCredentialStatus,
@@ -48,6 +47,21 @@ import {
   type CredentialStatusChecker,
 } from './orchestrator/credential-status.js'
 import { payAndFetch, type PayFetch, type PayRequest } from './orchestrator/pay.js'
+import {
+  checkSearchInput,
+  describeRegistryUnavailable,
+  readRegistryEntry,
+  searchRegistry,
+  type HttpGet as RegistryHttpGet,
+} from './clients/registry-client.js'
+
+const REGISTRY_NOT_CONFIGURED_ERROR = 'The Zetrix Registry is not configured for this wallet, so services cannot be searched.'
+
+export interface SearchRegistryInput {
+  keyword?: string
+  type?: string
+  limit?: number
+}
 import { subscribeAndIssue, type SubscribeDeps, type SubscribeOpts, type SubscribeResult } from './orchestrator/subscribe.js'
 import type { TokenBalanceResult } from './clients/token-balance-client.js'
 import { createHolderAccount, type CreateAccount, type CreateHolderAccountInput, type ExistingAccount } from './orchestrator/onboard.js'
@@ -73,12 +87,6 @@ function unclearBirthcertKind(name: string): string {
     `whether they want the Basic (self-declared) one or the Verified (MyDigital ID) one, then use "AI Birthcert" or ` +
     `"verified_ai_birthcert".`
   )
-}
-
-/** apply_delegation_vc / apply_policy_vc on a wallet built without the MBI wiring: say so, send nothing. */
-function agentVcUnwired(kind: AgentVcKind): ApplyAgentVcResult {
-  const credential = kind === 'delegation' ? 'AI Delegation Credential' : 'AI Policy Credential'
-  return { issued: false, kind, credential, reason: 'unavailable', message: `This wallet is not set up to request the ${credential}. Nothing was sent.` }
 }
 
 /** subscribe_and_issue's answer to an unclear name: nothing priced, signed or paid. */
@@ -137,7 +145,7 @@ export interface ToolDeps {
     holderDid: string
     zetrixAddress: string
     network: string
-    /** This wallet's own public key in Zetrix's encoded form (`b001...`), for wallet_status: a sub-agent gives it to its main agent. Absent when unknown. */
+    /** This wallet's own public key in Zetrix's encoded form (`b001...`), for wallet_status. Absent when unknown. */
     publicKey?: string
     /** Policy Registry address; undefined where the policy contracts are not deployed. */
     policyRegistryAddress?: string
@@ -147,9 +155,16 @@ export interface ToolDeps {
     policyTemplatePublisher?: string
     /** The Verified AI Birthcert's templateId; undefined on a network where it is not confirmed. create_verification_qr prefers a credential of this template. */
     aiBirthcertVerifiedTemplateId?: string
+    /** The verifier prove_identity presents to (the verification gateway when configured); unset means the network default. */
+    oid4vpBaseUrl?: string
   }
   /** Builds a per-request X401Wallet bound to the client-supplied VC. */
   makeWallet: (present: VcPresentInput) => X401Wallet
+  /**
+   * Reads what a proof request asks for (claims, service name) before any proof is built, and cancels one the owner refused.
+   * Wired in production whenever the verifier address resolves; without it prove_identity cannot ask the owner and presents as before.
+   */
+  avgPresentation?: AvgPresentationClient
   payer: PayFetch
   subscribeDeps: SubscribeDeps
   /** Optional chain-balance reader (e.g. via the connected zetrix-testnet MCP). */
@@ -172,6 +187,8 @@ export interface ToolDeps {
   chainQuery: ContractQuery
   /** Read-only contract/account query, backing the query_contract tool. */
   queryContract: (input: ContractQueryInput) => Promise<ContractQueryResult>
+  /** The Zetrix Registry, backing search_registry and get_registry_entry. Absent: both report it is not configured. */
+  registry?: { baseUrl: string; get: RegistryHttpGet; timeoutMs?: number }
   /**
    * Deps for the transfer_token tool. Optional: omit to leave the server unable to move funds at
    * all, which is the safe default for a deployment that only needs identity + x402.
@@ -252,23 +269,6 @@ export interface ToolDeps {
    * ever warns: it never throws and a failed check is `unknown`, so a presentation is never blocked by it.
    */
   credentialStatus?: CredentialStatusChecker
-  /**
-   * Asks MBI for the agent's delegation or policy credential and saves it (see orchestrator/agent-vc.ts). Optional so tests can omit it;
-   * index.ts always wires it. Without it the two apply tools say the wallet cannot request them.
-   */
-  agentVc?: (kind: AgentVcKind, input: ApplyAgentVcInput) => Promise<ApplyAgentVcResult>
-  /**
-   * The main agent's application for a sub-agent's policy credential (see orchestrator/sub-agent-policy.ts). It makes the three calls to
-   * MBI and needs the wallet's own proofs, so it is handed `prove`, which the tool wires to prove_identity. Optional so tests can omit it.
-   */
-  subAgentPolicy?: (input: ApplySubAgentPolicyInput, prove: (proofRequest: string, vc: unknown, revealAttribute: string[]) => Promise<SubAgentProofResult>) => Promise<ApplySubAgentPolicyResult>
-  /**
-   * What the wallet could offer the user next about the delegation credential (see orchestrator/delegation-suggestion.ts): undefined when
-   * there is nothing to offer. It reads only what the wallet holds. Optional so tests can omit it; then no result carries a suggestion.
-   */
-  delegationSuggestion?: () => Promise<DelegationSuggestion | undefined>
-  /** The sub-agent's one-time download of its policy credential by vcId (see orchestrator/policy-download.ts). Optional so tests can omit it. */
-  policyDownload?: (input: DownloadPolicyVcInput) => Promise<DownloadPolicyVcResult>
   verifyAiBirthcert?: {
     request: (input: RequestAiBirthcertVerificationInput) => Promise<RequestVerificationResult>
     check: () => Promise<CheckVerificationResult>
@@ -305,6 +305,22 @@ export interface ProveIdentityInput {
    * (e.g. Cloudflare-gated). When set, the wallet skips resolution and uses these verbatim.
    */
   issuerKeys?: { bbsPublicKey: string; ed25519PublicKey: string }
+  /**
+   * The owner's answer to the question an earlier call returned (status OWNER_CONSENT_REQUIRED), with that call's consentId.
+   * A yes counts only for the same request, service and claims; a no always stops the flow with DISCLOSURE_DECLINED.
+   */
+  ownerConsent?: { consentId: string; approved: boolean }
+}
+
+/** prove_identity's answer when the owner must be asked first. Nothing was built or sent. */
+export interface OwnerConsentRequired {
+  status: 'OWNER_CONSENT_REQUIRED'
+  service: string
+  question: string
+  consentId: string
+  personalClaims: string[]
+  sharedWithoutAsking: string[]
+  next: string
 }
 
 /** Cached VCs that are still within their validity window, if a cache is configured. */
@@ -335,8 +351,6 @@ export function createTools(deps: ToolDeps) {
         for (const t of input.tokens) tokenBalances.push(await deps.queryTokenBalance(t))
       }
       const credentials = input.heldCredentials ?? (await loadValidCachedCredentials(deps.cache)).map((entry) => entry.vc)
-      // An offer about the delegation credential, when the wallet holds a Verified AI Birthcert and no delegation credential.
-      const suggestion = deps.delegationSuggestion ? await deps.delegationSuggestion() : undefined
       // Whether the issuer has revoked each one. Alongside the credentials, never inside them: a credential is signed and must be
       // passed on byte for byte. At most MAX_STATUS_CHECKS are asked about, concurrently; each check is bounded in time and never
       // throws, so this cannot fail wallet_status.
@@ -355,33 +369,96 @@ export function createTools(deps: ToolDeps) {
         ...(balances !== undefined ? { balances } : {}),
         ...(tokenBalance !== undefined ? { tokenBalance } : {}),
         ...(tokenBalances !== undefined ? { tokenBalances } : {}),
-        ...(suggestion !== undefined ? { suggestion } : {}),
       }
     },
 
     async prove_identity(input: ProveIdentityInput) {
-      let vc = input.vc
-      if (vc === undefined) {
-        const cached = await loadValidCachedCredentials(deps.cache)
-        if (cached.length === 0) {
-          throw new Error('prove_identity: no vc supplied and no valid credential is cached — call subscribe_and_issue first, or pass vc explicitly.')
-        }
-        if (cached.length > 1) {
-          const ids = cached.map((entry) => entry.templateId).join(', ')
-          throw new Error(`prove_identity: no vc supplied and multiple credentials are cached (templateIds: ${ids}) — pass vc explicitly to select one.`)
-        }
-        vc = cached[0].vc
+      // 1. The challenge must be aimed at the verifier in this wallet's own config. The origin is always resolvable once the
+      //    client derives its network default; if it ever is not, the client's own same-origin submit check still applies.
+      const origin = verifierOrigin(deps.config)
+      if (origin !== undefined) assertChallengeTargetsVerifier(input.proofRequest, origin)
+
+      // 2. Only the Verified AI Birthcert is presented, from the cache or as passed; never a Basic one, never an expired one.
+      const verifiedTemplateId = deps.config.aiBirthcertVerifiedTemplateId
+      if (input.vc === undefined && verifiedTemplateId === undefined) {
+        throw new ProveRefusal('CREDENTIAL_NOT_HELD', 'No Verified AI Birthcert template is configured for this network, so no credential can be presented.')
       }
+      // No cache configured: nothing is held, so only an explicitly passed credential can be presented.
+      const cache = deps.cache ?? { get: async () => null, set: async () => {}, list: async () => [] }
+      const { vc } = await selectPresentableCredential({ cache, verifiedTemplateId: verifiedTemplateId ?? '', explicitVc: input.vc })
+
+      // 3. Revocation is checked before presenting: a revoked credential is refused. An unknown answer (MBI slow or down) is a
+      //    warning and the proof is still made, since the verifier checks revocation on chain itself and refuses if unsure.
+      const status = deps.credentialStatus ? await deps.credentialStatus(vc) : undefined
+      if (status?.state === 'revoked') {
+        throw new ProveRefusal(
+          'CREDENTIAL_REVOKED',
+          'The issuer has revoked this Verified AI Birthcert, so it was not presented. Tell the owner; a new one must be issued with subscribe_and_issue.',
+        )
+      }
+
+      // 4. The owner is asked before any personal claim is shared. The verifier's request is read first (claims, service name);
+      //    the default claims go without asking, anything else waits for a yes bound to this request. A no stops here.
+      //    Fail closed: without a way to read the request first, nothing is presented.
+      if (!deps.avgPresentation) {
+        throw new Error('prove_identity cannot read the proof request at the verifier, so it cannot ask the owner first. Nothing was presented.')
+      }
+      let revealAttribute: string[]
+      {
+        const requestId = challengeRequestId(input.proofRequest)
+        const preview = await deps.avgPresentation.preview(requestId)
+        const service = displayServiceName(preview.serviceName)
+        const revealOpts = { credentialQuery: preview.credentialQuery, vc, revealAttribute: input.revealAttribute }
+        // Built from this preview and passed to the wallet as is, so the proof reveals exactly what the owner was asked about
+        // even if the x401 client's own fetch of the request were to come back different.
+        revealAttribute = revealSetFor(revealOpts)
+        const disclosed = disclosedClaims(revealOpts)
+        const personal = personalClaims(disclosed)
+
+        if (input.ownerConsent?.approved === false) {
+          const cancelled = await deps.avgPresentation.abort(requestId, preview.state)
+          throw new ProveRefusal(
+            'DISCLOSURE_DECLINED',
+            `The owner declined to share these details with ${service}, so no proof was made. ` +
+              (cancelled ? 'The request was cancelled at the verifier. ' : 'The verifier could not be told; the request will expire on its own. ') +
+              'Tell the service DISCLOSURE_DECLINED.',
+          )
+        }
+
+        if (personal.length > 0) {
+          const consentId = consentIdFor(requestId, service, personal)
+          if (input.ownerConsent?.approved !== true || input.ownerConsent.consentId !== consentId) {
+            const result: OwnerConsentRequired = {
+              status: 'OWNER_CONSENT_REQUIRED',
+              service,
+              question: consentQuestion(service, personal),
+              consentId,
+              personalClaims: personal,
+              sharedWithoutAsking: disclosed.filter((c) => !personal.includes(c)),
+              next:
+                'Nothing was shared. Ask the owner the question above in chat, word for word, and wait for their answer; do not answer for them. ' +
+                'Then call prove_identity again with the same proofRequest and ownerConsent {consentId, approved: true or false}. ' +
+                'The request expires a few minutes after the service sent it.',
+            }
+            return result
+          }
+        }
+      }
+
+      // 5. Present.
       const wallet = deps.makeWallet({
         vc,
-        revealAttribute: input.revealAttribute,
+        revealAttribute,
         issuerKeys: input.issuerKeys,
       })
-      // Asked at the same time as the proof is built, so the check adds no waiting beyond the slower of the two. It only
-      // warns: the proof is made and returned whatever the answer.
-      const status = deps.credentialStatus ? deps.credentialStatus(vc) : undefined
-      const proof = await proveIdentity(wallet, input.proofRequest, deps.config.holderDid)
-      return status === undefined ? proof : { ...proof, credentialStatus: statusForResult(await status) }
+      let proof
+      try {
+        proof = await proveIdentity(wallet, input.proofRequest, deps.config.holderDid)
+      } catch (err) {
+        if (isExpiredRequestError(err)) throw new ProveRefusal('PROOF_REQUEST_EXPIRED', PROOF_REQUEST_EXPIRED_MESSAGE)
+        throw err
+      }
+      return status === undefined ? proof : { ...proof, credentialStatus: statusForResult(status) }
     },
 
     /**
@@ -477,7 +554,7 @@ export function createTools(deps: ToolDeps) {
       if (wantsDefault && kind) {
         // Only the standard attributes the credential actually has; with its attributes out of view (nothing to
         // check against) the set goes on unfiltered and the orchestrator decides.
-        const standard = defaultRevealFor(kind)
+        const standard = defaultRevealFor(kind, deps.config.network)
         const available = revealablePaths(vc)
         const chosenPaths = available.length === 0 ? standard : standard.filter((path) => available.includes(path))
         if (chosenPaths.length === 0) {
@@ -593,32 +670,6 @@ export function createTools(deps: ToolDeps) {
      * an agent reasoning about required fields had no obvious reason to reach for it. Reported
      * live: an agent discovered a newly-required attribute only by failing an issuance first.
      */
-    async apply_delegation_vc(input: ApplyAgentVcInput = {}) {
-      return deps.agentVc ? deps.agentVc('delegation', input) : agentVcUnwired('delegation')
-    },
-
-    async apply_policy_vc(input: ApplyAgentVcInput = {}) {
-      return deps.agentVc ? deps.agentVc('policy', input) : agentVcUnwired('policy')
-    },
-
-    async apply_sub_agent_policy_vc(input: ApplySubAgentPolicyInput): Promise<ApplySubAgentPolicyResult> {
-      if (!deps.subAgentPolicy) {
-        return { issued: false, reason: 'unavailable', message: 'This wallet is not set up to request a sub-agent policy credential. Nothing was sent.', safeToStartAgain: false }
-      }
-      // Each proof is made by prove_identity, with the credential the step names, so it is bound to MBI's challenge and answered once.
-      // The disclosure is fixed by the step (the claims MBI needs and nothing else), never left to what the challenge names.
-      return deps.subAgentPolicy(input, async (proofRequest, vc, revealAttribute) => {
-        const proof = (await tools.prove_identity({ proofRequest, vc, revealAttribute })) as { proofResponseHeader?: string; verified?: boolean }
-        return { proofResponseHeader: proof.proofResponseHeader, verified: proof.verified }
-      })
-    },
-
-    async download_policy_vc(input: DownloadPolicyVcInput): Promise<DownloadPolicyVcResult> {
-      return deps.policyDownload
-        ? deps.policyDownload(input)
-        : { downloaded: false, reason: 'unavailable', message: 'This wallet is not set up to download a policy credential. Nothing was sent.' }
-    },
-
     async get_template_schema(input: { templateId: string }) {
       const resolved = resolveTemplateAlias(input.templateId, deps.config.network)
       const templateId = resolved ?? input.templateId
@@ -984,6 +1035,49 @@ export function createTools(deps: ToolDeps) {
       }
       return deps.verifyAiBirthcert.clearStuckReceipt(input)
     },
+
+    /**
+     * Search the Zetrix Registry for a listed service. Active (Listed) entries only; an empty match is an empty list, and
+     * a registry that does not answer in 5 seconds is "registry unavailable" with no results, so no endpoint is guessed.
+     */
+    async search_registry(input: SearchRegistryInput = {}) {
+      if (!deps.registry) return { error: REGISTRY_NOT_CONFIGURED_ERROR }
+      const checked = checkSearchInput(input)
+      if (!checked.ok) return { error: checked.error }
+      const read = await searchRegistry(deps.registry.baseUrl, deps.registry.get, checked.query, deps.registry.timeoutMs)
+      if (!read.available) {
+        return read.cause === 'rejected'
+          ? { error: describeRegistryUnavailable(read) }
+          : { error: describeRegistryUnavailable(read), registryUnavailable: true }
+      }
+      return {
+        keyword: checked.query.keyword,
+        ...(checked.query.type ? { type: checked.query.type } : {}),
+        total: read.total,
+        results: read.results,
+        ...(read.skipped > 0 ? { skipped: read.skipped, note: `${read.skipped} malformed registry entr${read.skipped === 1 ? 'y was' : 'ies were'} left out.` } : {}),
+      }
+    },
+
+    /** Read one registry entry through its public agent card. A suspended or removed entry is reported, never returned. */
+    async get_registry_entry(input: { id?: string } = {}) {
+      if (!deps.registry) return { error: REGISTRY_NOT_CONFIGURED_ERROR }
+      const read = await readRegistryEntry(deps.registry.baseUrl, deps.registry.get, input.id ?? '', deps.registry.timeoutMs)
+      if (!read.available) return { error: describeRegistryUnavailable(read), registryUnavailable: true }
+      if (read.found) return { found: true, entry: read.entry, agentCard: read.agentCard }
+      switch (read.reason) {
+        case 'bad_id':
+          return { found: false, reason: read.reason, message: 'id must be a registry entry id (a uuid, as search_registry returns it).' }
+        case 'not_found':
+          return { found: false, reason: read.reason, message: 'No listed entry has this id (it may have been removed).' }
+        case 'not_active':
+          return {
+            found: false,
+            reason: read.reason,
+            message: `This entry is ${read.listingState}, not active. Its details are not returned and it must not be used.`,
+          }
+      }
+    },
   }
 
   // The service's description of each declared attribute rides beside what the chain returned. Wrapped
@@ -991,19 +1085,6 @@ export function createTools(deps: ToolDeps) {
   const readSchema = tools.get_policy_template_schema
   tools.get_policy_template_schema = (async (input: Parameters<typeof readSchema>[0] = {}) =>
     attachAttributeMeanings(await readSchema(input), deps.readPolicyVocabulary)) as typeof readSchema
-
-  // One more place to raise the delegation credential, only as a suggestion on a result that is otherwise unchanged: right
-  // after the Verified AI Birthcert was issued (the Basic one does not count for the delegation credential).
-  if (deps.delegationSuggestion) {
-    const suggest = deps.delegationSuggestion
-    const checkTool = tools.check_ai_birthcert_verification
-    tools.check_ai_birthcert_verification = (async () => {
-      const result = await checkTool()
-      if ((result as { status?: unknown } | undefined)?.status !== 'issued') return result
-      const suggestion = await suggest()
-      return suggestion === undefined ? result : { ...(result as object), suggestion }
-    }) as typeof checkTool
-  }
 
   return tools
 }

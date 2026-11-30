@@ -145,7 +145,7 @@ describe('extractAttributeKeys', () => {
   const vc = {
     credentialSubject: {
       id: 'did:zid:holder',
-      aiBirthcert: { agentUsername: 'jak', ownerName: 'Izzatur', dob: '2000-01-01', id: 'jak' },
+      aiBirthcert: { agentUsername: 'jak', ownerName: 'Jane', dob: '2000-01-01', id: 'jak' },
     },
   }
 

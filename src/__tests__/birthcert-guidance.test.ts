@@ -111,12 +111,13 @@ describe('an AI Birthcert request that does not say Basic or Verified', () => {
     expect(d).toMatch(/did not say which kind, ask first/i)
   })
 
-  it('prove_identity says what to do when several credentials are held', () => {
+  it('prove_identity says it presents the Verified AI Birthcert by itself, so the agent need not choose', () => {
+    // Several credentials held used to need the agent to pick; the wallet now presents only the Verified one.
     const t = tool('prove_identity')
     const text = t.description + ' ' + (t.inputSchema.properties.vc.description ?? '')
-    expect(text).toMatch(/several|more than one|multiple/i)
-    expect(text).toMatch(/Verified/)
-    expect(text).toMatch(/say which/i)
+    expect(text).toMatch(/only its Verified AI Birthcert/)
+    expect(text).toMatch(/no credential to pick/i)
+    expect(text).toMatch(/CREDENTIAL_NOT_HELD.*subscribe_and_issue/)
   })
 
   // Verified is built in on both networks, so the guide must not send a mainnet user looking for a setting.

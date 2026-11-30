@@ -17,6 +17,7 @@ describe('loadConfigFileEnv', () => {
           zetrixAddress: 'ZTX3A',
           maxPaymentAmount: { ZTX: '500' },
           stateDir: '/var/lib/w',
+          avgBaseUrl: 'https://avg.example',
         }),
       ),
     )
@@ -25,6 +26,7 @@ describe('loadConfigFileEnv', () => {
       ZETRIX_ADDRESS: 'ZTX3A',
       MAX_PAYMENT_AMOUNT: '{"ZTX":"500"}',
       ZETRIX_WALLET_STATE_DIR: '/var/lib/w',
+      AVG_BASE_URL: 'https://avg.example',
     })
   })
 

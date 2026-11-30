@@ -20,6 +20,16 @@ export interface AgenticWalletConfig {
    * the x401 SDK itself derives it from `network` — testnet -> sandbox, mainnet -> prod.
    */
   oid4vpBaseUrl?: string
+  /**
+   * Verification gateway base URL (AVG_BASE_URL). When set and valid it is also `oid4vpBaseUrl`, so the gateway is the
+   * only verifier this wallet presents to. https, or plain http for a loopback host only.
+   */
+  avgBaseUrl?: string
+  /**
+   * Zetrix Registry base URL (REGISTRY_BASE_URL), read by search_registry and get_registry_entry. Defaults by network:
+   * testnet https://agent-registry.myegdev2.com, mainnet https://agent-registry.zetrix.com.
+   */
+  registryBaseUrl: string
   /** MBI RS base URL — x402 VC issuance (POST /v1/vc/pay/apply). Auto-derived from network when not set. */
   mbiBaseUrl: string
   /** Zetrix network, e.g. "zetrix:testnet" | "zetrix:mainnet". */
@@ -166,16 +176,6 @@ export interface AgenticWalletConfig {
    * AI_BIRTHCERT_VERIFIED_TEMPLATE_ID overrides it.
    */
   aiBirthcertVerifiedTemplateId?: string
-  /**
-   * The AI Delegation Credential's on-chain templateId: the permission a main agent holds to give a sub-agent a policy credential.
-   * Deployed on testnet only so far, so undefined on any other network (the tool says so); AI_DELEGATION_TEMPLATE_ID overrides it.
-   */
-  aiDelegationTemplateId?: string
-  /**
-   * The AI Policy Credential's on-chain templateId (one template for the main agent and its sub-agents). Deployed on testnet only
-   * so far, so undefined on any other network; AI_POLICY_TEMPLATE_ID overrides it.
-   */
-  aiPolicyTemplateId?: string
   /** Which side pays network gas when the resource server offers a choice. Default 'sponsored'. */
   gasPreference: GasPreference
   /** How many times to re-poll SSIVC for a queued sponsored settlement before giving up. */
@@ -295,6 +295,36 @@ function deriveMyidVerifyLinkTemplate(network: string): string {
   return network.includes('testnet') ? 'https://ssivc-api-uat.myegdev2.com/api/agentic-verify?referenceId={referenceId}' : MAINNET_MYID_VERIFY_LINK_TEMPLATE
 }
 
+function deriveRegistryBaseUrl(network: string): string {
+  return network.includes('testnet') ? 'https://agent-registry.myegdev2.com' : 'https://agent-registry.zetrix.com'
+}
+
+/**
+ * Why a REGISTRY_BASE_URL cannot be used, or undefined when it can. The registry hands agents the endpoints they call, so it
+ * must be https; plain http is accepted only for a loopback host (a local registry).
+ */
+export function checkRegistryBaseUrl(raw: string): string | undefined {
+  let url: URL
+  try {
+    url = new URL(raw)
+  } catch {
+    return 'REGISTRY_BASE_URL is not a valid URL.'
+  }
+  if (url.protocol === 'https:') return undefined
+  const loopback = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]'
+  if (url.protocol === 'http:' && loopback) return undefined
+  return 'REGISTRY_BASE_URL must be https (plain http is accepted only for localhost), because agents call the endpoints it returns.'
+}
+
+/**
+ * The verification gateway (AVG) for the network: the verifier the wallet presents to when neither AVG_BASE_URL nor
+ * OID4VP_BASE_URL is set. These are the agreed hosts for both networks; the mainnet gateway may come up after this ships, and until
+ * then mainnet prove_identity needs AVG_BASE_URL or OID4VP_BASE_URL.
+ */
+export function deriveAvgBaseUrl(network: string): string {
+  return network.includes('testnet') ? 'https://avg.myegdev2.com' : 'https://avg.zetrix.com'
+}
+
 function deriveMbiBaseUrl(network: string): string {
   return network.includes('testnet') ? 'https://mbi-vc-sandbox.zetrix.com' : 'https://mbi-vc.zetrix.com'
 }
@@ -372,6 +402,23 @@ export function checkPolicyWriteUrl(raw: string): string | undefined {
 }
 
 /**
+ * Why an AVG_BASE_URL cannot be used, or undefined when it can. The gateway receives the agent's presentation, so it must be
+ * https; plain http is accepted only for a loopback host, which is how a local stand-in gateway is reached.
+ */
+export function checkAvgBaseUrl(raw: string, name = 'AVG_BASE_URL'): string | undefined {
+  let url: URL
+  try {
+    url = new URL(raw)
+  } catch {
+    return `${name} is not a valid URL.`
+  }
+  if (url.protocol === 'https:') return undefined
+  const loopback = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]'
+  if (url.protocol === 'http:' && loopback) return undefined
+  return `${name} must be https (plain http is accepted only for localhost), because presentations are sent to it.`
+}
+
+/**
  * The publisher of the two deployed templates, `native-v1` and `ztp20-v1`, per network.
  *
  * Testnet, read from chain 2026-09-30: `listTemplateKeys` for this address returns both keys, and
@@ -411,25 +458,12 @@ function deriveSsivcBaseUrl(network: string): string {
 export const MAINNET_AI_BIRTHCERT_VERIFIED_TEMPLATE_ID = 'did:zid:2d8f9476809fe20de103c43438f738a122ef53665e0b615b7414bdf1f1b19b52'
 
 /**
- * `AI_BIRTHCERT_VERIFIED` templateId, deployed 2026-08-05 (`TEMPLATE_ONCHAIN_REFERENCE.md` §2). Both ids were read from chain.
+ * The Verified credential's templateId. Testnet: Verified Agent Cert 1.1.0 (AZW Phase 1), read from the testnet template
+ * registry on 2026-11-27; it replaced Verified AI Birthcert 1.0.0 (did:zid:9641ee92…). Mainnet keeps the Verified AI
+ * Birthcert until mainnet Agent Cert templates are published. Both ids were read from chain.
  */
-/**
- * The testnet `AI Delegation Credential` v1.0.0 and `AI Policy Credential` v1.0.0 templateIds, deployed 2026-10-22 and read back from
- * the testnet template registry on 2026-10-23 (same issuer as the AI Birthcert). Not deployed on mainnet yet.
- */
-export const TESTNET_AI_DELEGATION_TEMPLATE_ID = 'did:zid:1724245eb96cb0092c3ae354a68d9e21466aa5ef3e74019f4cfc7554b28cf1a9'
-export const TESTNET_AI_POLICY_TEMPLATE_ID = 'did:zid:d3e08efbeea484bcb21483b269230f250abb34d097e88ef22059b0aafbce6ce9'
-
-function deriveAiDelegationTemplateId(network: string): string | undefined {
-  return network.includes('testnet') ? TESTNET_AI_DELEGATION_TEMPLATE_ID : undefined
-}
-
-function deriveAiPolicyTemplateId(network: string): string | undefined {
-  return network.includes('testnet') ? TESTNET_AI_POLICY_TEMPLATE_ID : undefined
-}
-
 function deriveAiBirthcertVerifiedTemplateId(network: string): string {
-  return network.includes('testnet') ? 'did:zid:9641ee92552e9bcec672f300b071ff86d340ac78c83c225e95971cab8108fb80' : MAINNET_AI_BIRTHCERT_VERIFIED_TEMPLATE_ID
+  return network.includes('testnet') ? 'did:zid:6275ce616055a44632c86aeea9176232fb24f9a6c6d4fe0cf7c3f5de97ad2da4' : MAINNET_AI_BIRTHCERT_VERIFIED_TEMPLATE_ID
 }
 
 /**
@@ -593,7 +627,43 @@ export function loadConfig(env: NodeJS.ProcessEnv): AgenticWalletConfig {
     process.stderr.write(`agentic-wallet-mcp: X401_BIND_PRESENTATION must be true or false, so "${bindPresentationOverride}" is ignored: binding stays on.\n`)
   }
 
-  const oid4vpBaseUrlOverride = opt('OID4VP_BASE_URL')
+  // Presentations are sent to the verifier, so OID4VP_BASE_URL is held to the same rule as AVG_BASE_URL. A bad value is a
+  // warning and is ignored, which leaves the network default.
+  let oid4vpBaseUrlOverride = opt('OID4VP_BASE_URL')
+  if (oid4vpBaseUrlOverride !== undefined) {
+    const problem = checkAvgBaseUrl(oid4vpBaseUrlOverride, 'OID4VP_BASE_URL')
+    if (problem) {
+      process.stderr.write(`agentic-wallet-mcp: ${problem} It is ignored.
+`)
+      oid4vpBaseUrlOverride = undefined
+    }
+  }
+  // The verification gateway, when configured, is the verifier: it replaces OID4VP_BASE_URL. A bad value is a warning and
+  // leaves the verifier as it would otherwise be.
+  let avgBaseUrl = opt('AVG_BASE_URL')
+  if (avgBaseUrl !== undefined) {
+    const problem = checkAvgBaseUrl(avgBaseUrl)
+    if (problem) {
+      process.stderr.write(`agentic-wallet-mcp: ${problem} It is ignored.\n`)
+      avgBaseUrl = undefined
+    } else if (oid4vpBaseUrlOverride) {
+      process.stderr.write('agentic-wallet-mcp: AVG_BASE_URL and OID4VP_BASE_URL are both set; AVG_BASE_URL is used as the verifier.\n')
+    }
+  }
+  let registryBaseUrl = opt('REGISTRY_BASE_URL')
+  if (registryBaseUrl !== undefined) {
+    const problem = checkRegistryBaseUrl(registryBaseUrl)
+    if (problem) {
+      process.stderr.write(`agentic-wallet-mcp: ${problem} The network default is used.\n`)
+      registryBaseUrl = undefined
+    }
+  }
+  // With no gateway set, an explicit OID4VP_BASE_URL is kept (a deployment pinned to another verifier); otherwise the network's gateway.
+  const resolvedAvgBaseUrl = avgBaseUrl
+    ? stripTrailingSlash(avgBaseUrl)
+    : oid4vpBaseUrlOverride
+      ? undefined
+      : deriveAvgBaseUrl(network)
   const policyDecisionUrlOverride = opt('POLICY_DECISION_URL')
   // A warning, not a failure, like the other optional settings: the wallet starts, and the policy write tools are simply
   // not built for a URL that cannot be trusted with a password. The built-in default is https and is not checked.
@@ -628,7 +698,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): AgenticWalletConfig {
 
   return {
     walletBeUrl: stripTrailingSlash(opt('WALLET_BE_URL') ?? deriveWalletBeUrl(network)),
-    oid4vpBaseUrl: oid4vpBaseUrlOverride ? stripTrailingSlash(oid4vpBaseUrlOverride) : undefined,
+    oid4vpBaseUrl: resolvedAvgBaseUrl ?? (oid4vpBaseUrlOverride === undefined ? undefined : stripTrailingSlash(oid4vpBaseUrlOverride)),
+    avgBaseUrl: resolvedAvgBaseUrl,
+    registryBaseUrl: stripTrailingSlash(registryBaseUrl ?? deriveRegistryBaseUrl(network)),
     mbiBaseUrl: stripTrailingSlash(opt('MBI_BASE_URL') ?? deriveMbiBaseUrl(network)),
     network,
     stateDir: stripTrailingSlash(opt('ZETRIX_WALLET_STATE_DIR') ?? join(homedir(), '.agentic-wallet-mcp')),
@@ -673,8 +745,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): AgenticWalletConfig {
       return v ? stripTrailingSlash(v) : undefined
     })(),
     aiBirthcertVerifiedTemplateId: opt('AI_BIRTHCERT_VERIFIED_TEMPLATE_ID') ?? deriveAiBirthcertVerifiedTemplateId(network),
-    aiDelegationTemplateId: opt('AI_DELEGATION_TEMPLATE_ID') ?? deriveAiDelegationTemplateId(network),
-    aiPolicyTemplateId: opt('AI_POLICY_TEMPLATE_ID') ?? deriveAiPolicyTemplateId(network),
     // Unrecognised values fall back to the default rather than throwing — a typo here must not
     // brick startup, and 'sponsored' is always attemptable thanks to Task 5's self-pay fallback.
     gasPreference: env.GAS_PREFERENCE === 'self' ? 'self' : 'sponsored',

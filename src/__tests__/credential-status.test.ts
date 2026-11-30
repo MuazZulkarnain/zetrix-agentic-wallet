@@ -13,6 +13,7 @@ import {
   withCachedCredentialStatus,
 } from '../orchestrator/credential-status'
 import { createTools } from '../mcp-tools'
+import { describeToolError } from '../tool-error'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -222,6 +223,10 @@ function toolDeps(over: Record<string, unknown> = {}) {
       config: { holderDid: 'did:zid:h', zetrixAddress: 'ZTX3H', network: 'zetrix:testnet' },
       makeWallet: vi.fn().mockReturnValue(wallet) as never,
       payer: vi.fn(),
+      avgPresentation: {
+        preview: vi.fn().mockResolvedValue({ credentialQuery: { credentials: [{ id: 'tpl', claims: [{ path: ['ownerVerified'] }] }] }, serviceName: 'Test service', state: 'st' }),
+        abort: vi.fn().mockResolvedValue(true),
+      },
       subscribeDeps: {} as never,
       createAccount: vi.fn(),
       saveAccount: vi.fn(),
@@ -235,51 +240,112 @@ function toolDeps(over: Record<string, unknown> = {}) {
 }
 
 describe('prove_identity', () => {
-  const vc = { id: 'did:zid:vc-1' }
+  // The wallet presents only the Verified AI Birthcert, only to the verifier in its own config, and refuses with a coded
+  // reason otherwise. The revocation check runs before presenting: revoked refuses, unknown warns and presents.
+  const AVG = 'https://avg.test'
+  const VERIFIED_TPL = 'tpl-verified'
+  const BASIC_TPL = 'tpl-basic'
+  const config = { holderDid: 'did:zid:h', zetrixAddress: 'ZTX3H', network: 'zetrix:testnet', oid4vpBaseUrl: AVG, aiBirthcertVerifiedTemplateId: VERIFIED_TPL }
+  const verifiedVc = { id: 'did:zid:vc-1', validUntil: '2099-01-01T00:00:00Z', credentialSubject: { id: 'did:zid:h', verifiedAiBirthcert: { agentName: 'a', ownerVerified: 'true' } } }
+  const basicVc = { id: 'did:zid:vc-basic', validUntil: '2099-01-01T00:00:00Z', credentialSubject: { id: 'did:zid:h', aiBirthcert: { agentName: 'a' } } }
+  const header = (uri = `${AVG}/v1/presentation/req-1`) =>
+    Buffer.from(JSON.stringify({ request_id: 'req-1', request_uri: uri, verification_data: { requestUri: uri, nonce: 'n1' }, nonce: 'n1' }), 'utf8').toString('base64url')
+  const entry = (templateId: string, vc: unknown, validUntil = '2099-01-01T00:00:00Z') => ({ templateId, vc, issuedAt: '2026-01-01T00:00:00Z', validUntil })
+  const cacheOf = (...entries: ReturnType<typeof entry>[]) => ({
+    get: vi.fn(async (id: string) => entries.find((e) => e.templateId === id) ?? null),
+    set: vi.fn(),
+    list: vi.fn(async () => entries),
+  })
+  const setup = (over: Record<string, unknown> = {}) => toolDeps({ config, cache: cacheOf(entry(VERIFIED_TPL, verifiedVc)), ...over })
+  const codeOf = async (p: Promise<unknown>) => p.then(() => undefined, (err: { code?: string }) => err.code)
 
-  it('adds the credential status to the proof, and a revoked credential is STILL presented: it only warns', async () => {
-    const credentialStatus = vi.fn().mockResolvedValue({ state: 'revoked', revokedAt: '2026-10-01' })
-    const { deps, wallet } = toolDeps({ credentialStatus })
-    const out = (await createTools(deps as never).prove_identity({ proofRequest: 'REQ', vc })) as Record<string, unknown>
-    expect(wallet.respondToChallenge).toHaveBeenCalled()
-    expect(out).toMatchObject({ proofResponseHeader: 'HDR', verified: true, presentationId: 'req-1' })
-    expect(out.credentialStatus).toMatchObject({ state: 'revoked', revokedAt: '2026-10-01', message: expect.stringMatching(/REVOKED/) })
-    expect(credentialStatus).toHaveBeenCalledWith(vc)
+  it('picks the Verified credential when Basic and Verified are both cached', async () => {
+    const { deps } = setup({ cache: cacheOf(entry(BASIC_TPL, basicVc), entry(VERIFIED_TPL, verifiedVc)) })
+    const out = await createTools(deps as never).prove_identity({ proofRequest: header() })
+    expect(deps.makeWallet).toHaveBeenCalledWith(expect.objectContaining({ vc: verifiedVc }))
+    expect(out).toEqual({ proofResponseHeader: 'HDR', verified: true, presentationId: 'req-1' })
   })
 
-  it('an unknown answer is a warning too, and the proof still comes back', async () => {
-    const credentialStatus = vi.fn().mockResolvedValue({ state: 'unknown', reason: 'MBI down' })
-    const { deps } = toolDeps({ credentialStatus })
-    const out = (await createTools(deps as never).prove_identity({ proofRequest: 'REQ', vc })) as Record<string, unknown>
+  it('CREDENTIAL_NOT_HELD and respondToChallenge never called when only Basic is cached', async () => {
+    const { deps, wallet } = setup({ cache: cacheOf(entry(BASIC_TPL, basicVc)) })
+    expect(await codeOf(createTools(deps as never).prove_identity({ proofRequest: header() }))).toBe('CREDENTIAL_NOT_HELD')
+    expect(wallet.respondToChallenge).not.toHaveBeenCalled()
+  })
+
+  it('CREDENTIAL_NOT_HELD for an explicit vc that is not a Verified AI Birthcert', async () => {
+    const { deps, wallet } = setup()
+    expect(await codeOf(createTools(deps as never).prove_identity({ proofRequest: header(), vc: basicVc }))).toBe('CREDENTIAL_NOT_HELD')
+    expect(wallet.respondToChallenge).not.toHaveBeenCalled()
+  })
+
+  it('CREDENTIAL_EXPIRED when the Verified entry is expired', async () => {
+    const { deps, wallet } = setup({ cache: cacheOf(entry(BASIC_TPL, basicVc), entry(VERIFIED_TPL, verifiedVc, '2020-01-01T00:00:00Z')) })
+    expect(await codeOf(createTools(deps as never).prove_identity({ proofRequest: header() }))).toBe('CREDENTIAL_EXPIRED')
+    expect(wallet.respondToChallenge).not.toHaveBeenCalled()
+  })
+
+  it('CREDENTIAL_REVOKED when credentialStatus resolves {state:\'revoked\'}; respondToChallenge never called', async () => {
+    const credentialStatus = vi.fn().mockResolvedValue({ state: 'revoked', revokedAt: '2026-10-01' })
+    const { deps, wallet } = setup({ credentialStatus })
+    expect(await codeOf(createTools(deps as never).prove_identity({ proofRequest: header() }))).toBe('CREDENTIAL_REVOKED')
+    expect(credentialStatus).toHaveBeenCalledWith(verifiedVc)
+    expect(wallet.respondToChallenge).not.toHaveBeenCalled()
+  })
+
+  it('presents with credentialStatus.state \'unknown\' reported when the check times out', async () => {
+    const { deps, wallet } = setup({ credentialStatus: vi.fn().mockResolvedValue({ state: 'unknown', reason: 'timed out' }) })
+    const out = (await createTools(deps as never).prove_identity({ proofRequest: header() })) as Record<string, unknown>
+    expect(wallet.respondToChallenge).toHaveBeenCalled()
     expect(out.proofResponseHeader).toBe('HDR')
     expect(out.credentialStatus).toMatchObject({ state: 'unknown', message: expect.stringMatching(/used anyway/) })
   })
 
   it('an active credential carries just the state, no message', async () => {
-    const { deps } = toolDeps({ credentialStatus: vi.fn().mockResolvedValue({ state: 'active' }) })
-    const out = (await createTools(deps as never).prove_identity({ proofRequest: 'REQ', vc })) as Record<string, unknown>
+    const { deps } = setup({ credentialStatus: vi.fn().mockResolvedValue({ state: 'active' }) })
+    const out = (await createTools(deps as never).prove_identity({ proofRequest: header() })) as Record<string, unknown>
     expect(out.credentialStatus).toEqual({ state: 'active' })
   })
 
-  it('asks while the proof is being built, not before it: a slow check adds no wait beyond the slower of the two', async () => {
+  it('UNTRUSTED_VERIFIER for a foreign request_uri; credentialStatus and makeWallet never called', async () => {
+    const credentialStatus = vi.fn().mockResolvedValue({ state: 'active' })
+    const { deps } = setup({ credentialStatus })
+    const p = createTools(deps as never).prove_identity({ proofRequest: header('https://attacker.example/v1/presentation/req-1') })
+    expect(await codeOf(p)).toBe('UNTRUSTED_VERIFIER')
+    expect(credentialStatus).not.toHaveBeenCalled()
+    expect(deps.makeWallet).not.toHaveBeenCalled()
+  })
+
+  it('INVALID_PROOF_REQUEST for a header that is not a proof request', async () => {
+    const { deps } = setup()
+    expect(await codeOf(createTools(deps as never).prove_identity({ proofRequest: 'REQ' }))).toBe('INVALID_PROOF_REQUEST')
+    expect(deps.makeWallet).not.toHaveBeenCalled()
+  })
+
+  it('asks for the status before building the proof, so a revoked credential is never presented', async () => {
     const order: string[] = []
     const credentialStatus = vi.fn().mockImplementation(async () => {
       order.push('status asked')
       return { state: 'active' }
     })
-    const { deps, wallet } = toolDeps({ credentialStatus })
+    const { deps, wallet } = setup({ credentialStatus })
     wallet.respondToChallenge.mockImplementation(async () => {
       order.push('proof built')
       return { headerValue: 'HDR', verified: true, presentationId: 'req-1' }
     })
-    await createTools(deps as never).prove_identity({ proofRequest: 'REQ', vc })
+    await createTools(deps as never).prove_identity({ proofRequest: header() })
     expect(order).toEqual(['status asked', 'proof built'])
   })
 
   it('with no checker configured the result is exactly what it was', async () => {
-    const { deps } = toolDeps()
-    const out = await createTools(deps as never).prove_identity({ proofRequest: 'REQ', vc })
+    const { deps } = setup()
+    const out = await createTools(deps as never).prove_identity({ proofRequest: header() })
     expect(out).toEqual({ proofResponseHeader: 'HDR', verified: true, presentationId: 'req-1' })
+  })
+
+  it('thrown refusal surfaces to the agent as "CREDENTIAL_NOT_HELD: …"', async () => {
+    const { deps } = setup({ cache: cacheOf() })
+    const err = await createTools(deps as never).prove_identity({ proofRequest: header() }).then(() => undefined, (e: unknown) => e)
+    expect(describeToolError(err)).toMatch(/^CREDENTIAL_NOT_HELD: .*subscribe_and_issue/)
   })
 })
 

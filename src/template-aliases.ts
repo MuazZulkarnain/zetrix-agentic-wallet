@@ -10,10 +10,15 @@
 import { isValidCountry } from './iso3166.js'
 
 export interface TemplateAliasEntry {
-  /** Normalized (lowercased, non-alphanumeric stripped) substring to look for in the caller's input. */
-  match: string
-  testnet: string
-  mainnet: string
+  /** Normalized (lowercased, non-alphanumeric stripped) substrings to look for in the caller's input; any one matches. */
+  match: string[]
+  /**
+   * The one network this entry serves. The Basic credential is a different template, with a different schema, on each
+   * network until mainnet gets the Agent Cert templates, so each network has its own entry (and its own derivations
+   * and validators).
+   */
+  network: 'testnet' | 'mainnet'
+  templateId: string
   /**
    * Attribute keys this template needs auto-filled by copying another attribute's value —
    * maps target key -> source key. Applied only when the target key isn't already supplied
@@ -29,12 +34,11 @@ export interface TemplateAliasEntry {
    */
   validateAttributes?: Record<string, (value: unknown) => string | undefined>
   /**
-   * MBI "pass design" id for this template's issuance, per network — sent as `passDesignId` in
-   * `subscribe_and_issue`'s signed `data` payload (see subscribe.ts's `passDesignId` dep). Only the
-   * Basic Birthcert has one confirmed so far (2026-09-15); other templates simply omit this key,
-   * so `resolvePassDesignId` returns undefined for them rather than sending a mismatched id.
+   * MBI "pass design" id for this template's issuance — sent as `passDesignId` in `subscribe_and_issue`'s signed
+   * `data` payload (see subscribe.ts's `passDesignId` dep). A template without one omits this key, so
+   * `resolvePassDesignId` returns undefined for it rather than sending a mismatched id.
    */
-  passDesignId?: { testnet: string; mainnet: string }
+  passDesignId?: string
 }
 
 function validateDob(value: unknown): string | undefined {
@@ -53,22 +57,41 @@ function validateCountryOfOrigin(value: unknown): string | undefined {
   return undefined
 }
 
+/** Words that name the agent credential: the Agent Cert, or the AI Birthcert it replaced. Normalized. */
+const CREDENTIAL_WORDS = ['agentcert', 'birthcert']
+
 const TEMPLATE_ALIASES: TemplateAliasEntry[] = [
   {
-    match: 'birthcert',
-    testnet: 'did:zid:3c0fb79adff08e14e06dcd6e3243205010dd65f533434a3d96c55575d1d3d959',
-    mainnet: 'did:zid:19091d19049abb8869b4b8e2f4a887bd1d1d86e5f5ebd0c8297000255f67765b',
+    // Basic Agent Cert 1.0.0 (testnet, AZW Phase 1). Holds only agentName (mandatory) and agentPurpose: no id to
+    // derive, no dob or countryOfOrigin to check.
+    match: CREDENTIAL_WORDS,
+    network: 'testnet',
+    templateId: 'did:zid:3156551c0f6c2eefe1980d8c4bc350650b928640ae767450cfaf45e774bc63aa',
+    passDesignId: 'did:zid:7e13e2179f1d337f4d09aa3d680a45bba077f7304fa28c163a0026098309dbdd',
+  },
+  {
+    // AI Birthcert 2.0.0 (mainnet), until mainnet gets the Agent Cert templates.
+    match: CREDENTIAL_WORDS,
+    network: 'mainnet',
+    templateId: 'did:zid:19091d19049abb8869b4b8e2f4a887bd1d1d86e5f5ebd0c8297000255f67765b',
     deriveAttributes: { id: 'agentUsername' },
     validateAttributes: { dob: validateDob, countryOfOrigin: validateCountryOfOrigin },
-    passDesignId: {
-      testnet: 'did:zid:bb7202482ef6053be6d46ad8e2190b0ba1e3b2024d24ce7f37bc4c3747e2378f',
-      mainnet: 'did:zid:717f726afd240e13bcdf2b450b13881e62ad357725f599457faf267192d0c228',
-    },
+    passDesignId: 'did:zid:717f726afd240e13bcdf2b450b13881e62ad357725f599457faf267192d0c228',
   },
 ]
 
 function normalize(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]/g, '')
+}
+
+function networkKey(network: string): 'testnet' | 'mainnet' {
+  return network.includes('testnet') ? 'testnet' : 'mainnet'
+}
+
+/** True when a name mentions the agent credential at all (Agent Cert or AI Birthcert). */
+function namesAgentCredential(input: string): boolean {
+  const normalized = normalize(input)
+  return CREDENTIAL_WORDS.some((w) => normalized.includes(w))
 }
 
 /**
@@ -115,7 +138,7 @@ function negated(words: string[], i: number, negators: Set<string>): boolean {
  */
 export function aiBirthcertKindOfName(input: string): 'verified' | 'basic' | 'unclear' | undefined {
   if (/^did:zid:/.test(input)) return undefined
-  if (!normalize(input).includes('birthcert')) return undefined
+  if (!namesAgentCredential(input)) return undefined
   const words = input.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
   let verified = false
   let basic = false
@@ -155,14 +178,12 @@ export function isVerifiedAiBirthcertName(input: string): boolean {
  * caller passed.
  */
 function findEntry(templateId: string, network: string): TemplateAliasEntry | undefined {
-  if (/^did:zid:/.test(templateId)) {
-    const key = network.includes('testnet') ? 'testnet' : 'mainnet'
-    return TEMPLATE_ALIASES.find((e) => e[key] === templateId)
-  }
+  const entries = TEMPLATE_ALIASES.filter((e) => e.network === networkKey(network))
+  if (/^did:zid:/.test(templateId)) return entries.find((e) => e.templateId === templateId)
   const kind = aiBirthcertKindOfName(templateId)
   if (kind === 'verified' || kind === 'unclear') return undefined
   const normalized = normalize(templateId)
-  return TEMPLATE_ALIASES.find((e) => normalized.includes(e.match))
+  return entries.find((e) => e.match.some((m) => normalized.includes(m)))
 }
 
 /**
@@ -173,9 +194,7 @@ function findEntry(templateId: string, network: string): TemplateAliasEntry | un
  */
 export function resolveTemplateAlias(input: string, network: string): string | undefined {
   if (/^did:zid:/.test(input)) return undefined
-  const entry = findEntry(input, network)
-  if (!entry) return undefined
-  return network.includes('testnet') ? entry.testnet : entry.mainnet
+  return findEntry(input, network)?.templateId
 }
 
 /**
@@ -232,11 +251,9 @@ export function validateTemplateAttributes(templateId: string, network: string, 
 /**
  * Resolve the confirmed MBI "pass design" id for whichever form of templateId the caller passed
  * (alias or raw did:zid:...). Returns undefined for any template with no configured pass design —
- * currently only the Basic Birthcert has one — so subscribe_and_issue never sends a mismatched
+ * currently only the Basic credential has one — so subscribe_and_issue never sends a mismatched
  * passDesignId alongside an unrelated template's issuance.
  */
 export function resolvePassDesignId(templateId: string, network: string): string | undefined {
-  const entry = findEntry(templateId, network)
-  if (!entry?.passDesignId) return undefined
-  return network.includes('testnet') ? entry.passDesignId.testnet : entry.passDesignId.mainnet
+  return findEntry(templateId, network)?.passDesignId
 }

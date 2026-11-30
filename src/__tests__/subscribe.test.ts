@@ -138,12 +138,12 @@ describe('subscribeAndIssue', () => {
 
     await subscribeConfirmed(
       { mbi, sign, pay, holderDid, resolveTemplateFields },
-      { templateId: 'did:zid:t-1', attributes: { ownerName: 'izzatur', purpose: 'testing' } },
+      { templateId: 'did:zid:t-1', attributes: { ownerName: 'jdoe', purpose: 'testing' } },
     )
 
     const dataSent = JSON.parse((mbi.applyChallenge.mock.calls[0][0] as { data: string }).data)
     expect(dataSent[0].metadata).not.toHaveProperty('agentDid')
-    expect(dataSent[0].metadata).toEqual({ ownerName: 'izzatur', purpose: 'testing' })
+    expect(dataSent[0].metadata).toEqual({ ownerName: 'jdoe', purpose: 'testing' })
   })
 
   it('does NOT auto-fill agentDid when the template lookup fails (fail-closed, unlike the required-fields check below)', async () => {
@@ -1219,7 +1219,7 @@ describe('subscribeAndIssue — stale cached attributes', () => {
   const newTemplate = { required: ['agentUsername'], allKeys: ['agentUsername', 'ownerName', 'dob'] }
 
   it('reports the template schema on a cache hit so the caller can see what is required', async () => {
-    const cache = { get: vi.fn().mockResolvedValue(cachedWith({ agentUsername: 'jak', ownerName: 'Izzatur' })), set: vi.fn(), list: vi.fn() }
+    const cache = { get: vi.fn().mockResolvedValue(cachedWith({ agentUsername: 'jak', ownerName: 'Jane' })), set: vi.fn(), list: vi.fn() }
     const resolveTemplateFields = vi.fn().mockResolvedValue(newTemplate)
 
     const out = await subscribeConfirmed({ ...idle, cache, resolveTemplateFields }, opts)
@@ -1229,7 +1229,7 @@ describe('subscribeAndIssue — stale cached attributes', () => {
   })
 
   it('flags a required attribute the held VC is missing', async () => {
-    const cache = { get: vi.fn().mockResolvedValue(cachedWith({ agentName: 'jak', ownerName: 'Izzatur' })), set: vi.fn(), list: vi.fn() }
+    const cache = { get: vi.fn().mockResolvedValue(cachedWith({ agentName: 'jak', ownerName: 'Jane' })), set: vi.fn(), list: vi.fn() }
     const resolveTemplateFields = vi.fn().mockResolvedValue(newTemplate)
 
     const out = await subscribeConfirmed({ ...idle, cache, resolveTemplateFields }, opts)
@@ -1238,7 +1238,7 @@ describe('subscribeAndIssue — stale cached attributes', () => {
   })
 
   it('omits staleAttributes when the held VC still satisfies the template', async () => {
-    const cache = { get: vi.fn().mockResolvedValue(cachedWith({ agentUsername: 'jak', ownerName: 'Izzatur' })), set: vi.fn(), list: vi.fn() }
+    const cache = { get: vi.fn().mockResolvedValue(cachedWith({ agentUsername: 'jak', ownerName: 'Jane' })), set: vi.fn(), list: vi.fn() }
     const resolveTemplateFields = vi.fn().mockResolvedValue(newTemplate)
 
     const out = await subscribeConfirmed({ ...idle, cache, resolveTemplateFields }, opts)

@@ -6,7 +6,7 @@ import { createTools } from '../mcp-tools'
 import { ZTP20_V1 } from './fixtures/real-policy-templates'
 
 /**
- * APP-M04 (round 2 of !110): the orchestrator's guards were thoroughly covered, but nothing pinned
+ * APP-M04 (round 2 of an earlier change): the orchestrator's guards were thoroughly covered, but nothing pinned
  * what `main()` actually SUPPLIED to them. Two mutants survived the entire 1089-test suite:
  *
  *   isValidAddress: (address) => keypair.checkAddress(address)

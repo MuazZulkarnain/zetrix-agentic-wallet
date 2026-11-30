@@ -1,0 +1,93 @@
+import { describe, expect, it, vi } from 'vitest'
+import { avgPresentationClientFor, createAvgPresentationClient, isExpiredRequestError } from '../clients/avg-presentation-client.js'
+
+const BASE = 'https://avg.test'
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+const definition = (over: Record<string, unknown> = {}) => ({
+  success: true,
+  object: {
+    presentation_id: 'req-1',
+    credential_query: { credentials: [{ id: 'tpl', claims: [{ path: ['verifiedAgentCert', 'agentName'] }] }] },
+    nonce: 'n1',
+    response_uri: `${BASE}/v1/presentation/submit`,
+    state: 'st-1',
+    service: { name: 'Acme Shop', did: 'did:zid:acme' },
+    ...over,
+  },
+})
+const codeOf = async (p: Promise<unknown>) => p.then(() => undefined, (err: { code?: string }) => err.code)
+
+describe('AVG presentation client', () => {
+  it('reads the claims, the service name and the state from the gateway, by request id', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(json(200, definition()))
+    const out = await createAvgPresentationClient({ baseUrl: `${BASE}/`, fetchImpl }).preview('req-1')
+    expect(fetchImpl).toHaveBeenCalledWith(`${BASE}/v1/presentation/req-1`, expect.objectContaining({ method: 'GET' }))
+    expect(out).toEqual({ credentialQuery: definition().object.credential_query, serviceName: 'Acme Shop', state: 'st-1' })
+  })
+
+  it('PROOF_REQUEST_EXPIRED on the gateway\'s 410', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(json(410, { success: false, messages: [{ code: 'PROOF_REQUEST_EXPIRED' }] }))
+    expect(await codeOf(createAvgPresentationClient({ baseUrl: BASE, fetchImpl }).preview('req-1'))).toBe('PROOF_REQUEST_EXPIRED')
+  })
+
+  it('PROOF_REQUEST_EXPIRED when the definition carries an expiry already past', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(json(200, definition({ expires_at: '2026-01-01T00:00:00Z' })))
+    const client = createAvgPresentationClient({ baseUrl: BASE, fetchImpl, now: () => Date.parse('2026-06-01T00:00:00Z') })
+    expect(await codeOf(client.preview('req-1'))).toBe('PROOF_REQUEST_EXPIRED')
+  })
+
+  it('a plain error, saying nothing was presented, for another failure or an unreadable body', async () => {
+    await expect(createAvgPresentationClient({ baseUrl: BASE, fetchImpl: vi.fn().mockResolvedValue(json(404, {})) }).preview('x')).rejects.toThrow(/404.*Nothing was presented/)
+    await expect(createAvgPresentationClient({ baseUrl: BASE, fetchImpl: vi.fn().mockResolvedValue(json(200, { object: {} })) }).preview('x')).rejects.toThrow(/cannot read/)
+    await expect(createAvgPresentationClient({ baseUrl: BASE, fetchImpl: vi.fn().mockRejectedValue(new Error('ECONNREFUSED')) }).preview('x')).rejects.toThrow(/could not be reached/)
+  })
+
+  it('refuses a definition for another request id, so the owner is never asked about it', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(json(200, definition({ presentation_id: 'req-2' })))
+    await expect(createAvgPresentationClient({ baseUrl: BASE, fetchImpl }).preview('req-1')).rejects.toThrow(/different proof request.*Nothing was presented/)
+  })
+
+  it('encodes the request id in the path', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(json(200, definition({ presentation_id: 'req 1' })))
+    await createAvgPresentationClient({ baseUrl: BASE, fetchImpl }).preview('req 1')
+    expect(fetchImpl).toHaveBeenCalledWith(`${BASE}/v1/presentation/req%201`, expect.anything())
+  })
+
+  it('no service name when the verifier sends none', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(json(200, definition({ service: undefined })))
+    expect((await createAvgPresentationClient({ baseUrl: BASE, fetchImpl }).preview('req-1')).serviceName).toBeUndefined()
+  })
+
+  it('cancels with the request id and state, and reports a failure as false instead of throwing', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(json(200, { success: true }))
+    expect(await createAvgPresentationClient({ baseUrl: BASE, fetchImpl }).abort('req-1', 'st-1')).toBe(true)
+    const [url, init] = fetchImpl.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe(`${BASE}/v1/presentation/abort`)
+    expect(JSON.parse(init.body as string)).toEqual({ presentation_id: 'req-1', state: 'st-1', reason: 'DISCLOSURE_DECLINED' })
+
+    expect(await createAvgPresentationClient({ baseUrl: BASE, fetchImpl: vi.fn().mockResolvedValue(json(422, {})) }).abort('req-1', 'st-1')).toBe(false)
+    expect(await createAvgPresentationClient({ baseUrl: BASE, fetchImpl: vi.fn().mockRejectedValue(new Error('down')) }).abort('req-1', undefined)).toBe(false)
+  })
+})
+
+describe('isExpiredRequestError', () => {
+  it('spots the x401 client\'s 410 on fetch or submit, and nothing else', () => {
+    expect(isExpiredRequestError(new Error('OID4VP backend returned 410'))).toBe(true)
+    expect(isExpiredRequestError(new Error('OID4VP backend returned 400: {"code":"PROOF_REQUEST_EXPIRED"}'))).toBe(true)
+    expect(isExpiredRequestError(new Error('OID4VP backend returned 4100'))).toBe(false)
+    expect(isExpiredRequestError(new Error('OID4VP backend returned 422'))).toBe(false)
+    expect(isExpiredRequestError('410')).toBe(false)
+  })
+})
+
+describe('avgPresentationClientFor (the wiring in main)', () => {
+  it('reads from the same verifier the x401 client presents to', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(json(200, definition()))
+    try {
+      await avgPresentationClientFor({ oid4vpBaseUrl: 'https://avg.myegdev2.com', network: 'zetrix:testnet' })!.preview('req-1')
+      expect(String(fetchSpy.mock.calls[0]![0])).toBe('https://avg.myegdev2.com/v1/presentation/req-1')
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+})

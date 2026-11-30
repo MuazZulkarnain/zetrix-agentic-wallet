@@ -1,9 +1,12 @@
 import { describe, it, expect } from 'vitest'
 import { resolveTemplateAlias, deriveTemplateAttributes, validateTemplateAttributes, resolvePassDesignId, isVerifiedAiBirthcertName, aiBirthcertKindOfName } from '../template-aliases'
 
-const TESTNET_ID = 'did:zid:3c0fb79adff08e14e06dcd6e3243205010dd65f533434a3d96c55575d1d3d959'
+// Testnet: Basic Agent Cert 1.0.0. Mainnet: AI Birthcert 2.0.0 (unchanged until mainnet gets the Agent Cert templates).
+const TESTNET_ID = 'did:zid:3156551c0f6c2eefe1980d8c4bc350650b928640ae767450cfaf45e774bc63aa'
+const OLD_TESTNET_BIRTHCERT_ID = 'did:zid:3c0fb79adff08e14e06dcd6e3243205010dd65f533434a3d96c55575d1d3d959'
 const MAINNET_ID = 'did:zid:19091d19049abb8869b4b8e2f4a887bd1d1d86e5f5ebd0c8297000255f67765b'
-const BIRTHCERT_TESTNET_PASS_DESIGN_ID = 'did:zid:bb7202482ef6053be6d46ad8e2190b0ba1e3b2024d24ce7f37bc4c3747e2378f'
+const BASIC_TESTNET_PASS_DESIGN_ID = 'did:zid:7e13e2179f1d337f4d09aa3d680a45bba077f7304fa28c163a0026098309dbdd'
+const OLD_BIRTHCERT_TESTNET_PASS_DESIGN_ID = 'did:zid:bb7202482ef6053be6d46ad8e2190b0ba1e3b2024d24ce7f37bc4c3747e2378f'
 const BIRTHCERT_MAINNET_PASS_DESIGN_ID = 'did:zid:717f726afd240e13bcdf2b450b13881e62ad357725f599457faf267192d0c228'
 
 describe('resolveTemplateAlias', () => {
@@ -41,8 +44,8 @@ describe('resolveTemplateAlias', () => {
 })
 
 describe('resolvePassDesignId', () => {
-  it('resolves the Basic Birthcert testnet pass design id from the alias name', () => {
-    expect(resolvePassDesignId('AI Birthcert', 'zetrix:testnet')).toBe(BIRTHCERT_TESTNET_PASS_DESIGN_ID)
+  it('resolves the Basic Agent Cert testnet pass design id from the alias name', () => {
+    expect(resolvePassDesignId('AI Birthcert', 'zetrix:testnet')).toBe(BASIC_TESTNET_PASS_DESIGN_ID)
   })
 
   it('resolves the Basic Birthcert mainnet pass design id from the alias name', () => {
@@ -50,7 +53,7 @@ describe('resolvePassDesignId', () => {
   })
 
   it('resolves it from the already-resolved raw testnet templateId too', () => {
-    expect(resolvePassDesignId(TESTNET_ID, 'zetrix:testnet')).toBe(BIRTHCERT_TESTNET_PASS_DESIGN_ID)
+    expect(resolvePassDesignId(TESTNET_ID, 'zetrix:testnet')).toBe(BASIC_TESTNET_PASS_DESIGN_ID)
   })
 
   it('resolves it from the already-resolved raw mainnet templateId too', () => {
@@ -63,83 +66,139 @@ describe('resolvePassDesignId', () => {
   })
 })
 
-describe('deriveTemplateAttributes', () => {
+describe('deriveTemplateAttributes (mainnet AI Birthcert)', () => {
   it('copies agentUsername into id for the birthcert alias when id is not supplied', () => {
-    const out = deriveTemplateAttributes('AI Birthcert', 'zetrix:testnet', { agentUsername: 'agent-007' })
+    const out = deriveTemplateAttributes('AI Birthcert', 'zetrix:mainnet', { agentUsername: 'agent-007' })
     expect(out).toEqual({ agentUsername: 'agent-007', id: 'agent-007' })
   })
 
   it('copies agentUsername into id when templateId is already the raw did:zid:...', () => {
-    const out = deriveTemplateAttributes(TESTNET_ID, 'zetrix:testnet', { agentUsername: 'agent-007' })
+    const out = deriveTemplateAttributes(MAINNET_ID, 'zetrix:mainnet', { agentUsername: 'agent-007' })
     expect(out).toEqual({ agentUsername: 'agent-007', id: 'agent-007' })
   })
 
   it('does not overwrite a caller-supplied id', () => {
-    const out = deriveTemplateAttributes('AI Birthcert', 'zetrix:testnet', { agentUsername: 'agent-007', id: 'custom-id' })
+    const out = deriveTemplateAttributes('AI Birthcert', 'zetrix:mainnet', { agentUsername: 'agent-007', id: 'custom-id' })
     expect(out).toEqual({ agentUsername: 'agent-007', id: 'custom-id' })
   })
 
   it('leaves id unset when agentUsername is not supplied', () => {
-    const out = deriveTemplateAttributes('AI Birthcert', 'zetrix:testnet', { name: 'x' })
+    const out = deriveTemplateAttributes('AI Birthcert', 'zetrix:mainnet', { name: 'x' })
     expect(out).toEqual({ name: 'x' })
   })
 
   it('is a no-op for a templateId with no matching entry', () => {
     const attrs = { agentUsername: 'agent-007' }
-    expect(deriveTemplateAttributes('did:zid:someOtherTemplate', 'zetrix:testnet', attrs)).toEqual(attrs)
+    expect(deriveTemplateAttributes('did:zid:someOtherTemplate', 'zetrix:mainnet', attrs)).toEqual(attrs)
   })
 })
 
-describe('validateTemplateAttributes', () => {
+describe('validateTemplateAttributes (mainnet AI Birthcert)', () => {
   it('returns no errors when dob and countryOfOrigin are omitted (both optional)', () => {
-    expect(validateTemplateAttributes('AI Birthcert', 'zetrix:testnet', { agentUsername: 'x' })).toEqual([])
+    expect(validateTemplateAttributes('AI Birthcert', 'zetrix:mainnet', { agentUsername: 'x' })).toEqual([])
   })
 
   it('accepts a valid dob in YYYY-MM-DD format', () => {
-    expect(validateTemplateAttributes('AI Birthcert', 'zetrix:testnet', { dob: '1990-05-17' })).toEqual([])
+    expect(validateTemplateAttributes('AI Birthcert', 'zetrix:mainnet', { dob: '1990-05-17' })).toEqual([])
   })
 
   it('rejects a dob in the wrong format', () => {
-    const errors = validateTemplateAttributes('AI Birthcert', 'zetrix:testnet', { dob: '17/05/1990' })
+    const errors = validateTemplateAttributes('AI Birthcert', 'zetrix:mainnet', { dob: '17/05/1990' })
     expect(errors).toHaveLength(1)
     expect(errors[0]).toMatch(/YYYY-MM-DD/)
   })
 
   it('rejects a dob that is not a real calendar date', () => {
-    const errors = validateTemplateAttributes('AI Birthcert', 'zetrix:testnet', { dob: '2023-02-30' })
+    const errors = validateTemplateAttributes('AI Birthcert', 'zetrix:mainnet', { dob: '2023-02-30' })
     expect(errors).toHaveLength(1)
     expect(errors[0]).toMatch(/not a valid calendar date/)
   })
 
   it('accepts countryOfOrigin as an ISO alpha-2 code', () => {
-    expect(validateTemplateAttributes('AI Birthcert', 'zetrix:testnet', { countryOfOrigin: 'MY' })).toEqual([])
+    expect(validateTemplateAttributes('AI Birthcert', 'zetrix:mainnet', { countryOfOrigin: 'MY' })).toEqual([])
   })
 
   it('accepts countryOfOrigin as an ISO alpha-3 code', () => {
-    expect(validateTemplateAttributes('AI Birthcert', 'zetrix:testnet', { countryOfOrigin: 'MYS' })).toEqual([])
+    expect(validateTemplateAttributes('AI Birthcert', 'zetrix:mainnet', { countryOfOrigin: 'MYS' })).toEqual([])
   })
 
   it('accepts countryOfOrigin as a full country name, case-insensitively', () => {
-    expect(validateTemplateAttributes('AI Birthcert', 'zetrix:testnet', { countryOfOrigin: 'malaysia' })).toEqual([])
+    expect(validateTemplateAttributes('AI Birthcert', 'zetrix:mainnet', { countryOfOrigin: 'malaysia' })).toEqual([])
   })
 
   it('accepts a common informal country name', () => {
-    expect(validateTemplateAttributes('AI Birthcert', 'zetrix:testnet', { countryOfOrigin: 'USA' })).toEqual([])
+    expect(validateTemplateAttributes('AI Birthcert', 'zetrix:mainnet', { countryOfOrigin: 'USA' })).toEqual([])
   })
 
   it('rejects an unrecognized countryOfOrigin', () => {
-    const errors = validateTemplateAttributes('AI Birthcert', 'zetrix:testnet', { countryOfOrigin: 'Narnia' })
+    const errors = validateTemplateAttributes('AI Birthcert', 'zetrix:mainnet', { countryOfOrigin: 'Narnia' })
     expect(errors).toHaveLength(1)
     expect(errors[0]).toMatch(/ISO 3166/)
   })
 
   it('reports both dob and countryOfOrigin errors together', () => {
-    const errors = validateTemplateAttributes('AI Birthcert', 'zetrix:testnet', { dob: 'bad', countryOfOrigin: 'Narnia' })
+    const errors = validateTemplateAttributes('AI Birthcert', 'zetrix:mainnet', { dob: 'bad', countryOfOrigin: 'Narnia' })
     expect(errors).toHaveLength(2)
   })
 
   it('is a no-op for a templateId with no matching entry', () => {
-    expect(validateTemplateAttributes('did:zid:someOtherTemplate', 'zetrix:testnet', { dob: 'bad' })).toEqual([])
+    expect(validateTemplateAttributes('did:zid:someOtherTemplate', 'zetrix:mainnet', { dob: 'bad' })).toEqual([])
+  })
+})
+
+describe('the testnet Basic Agent Cert entry (agentName + agentPurpose only)', () => {
+  it('derives nothing: there is no id to copy agentUsername into', () => {
+    const attrs = { agentName: 'Agent 007', agentUsername: 'agent-007' }
+    expect(deriveTemplateAttributes('AI Birthcert', 'zetrix:testnet', attrs)).toEqual(attrs)
+    expect(deriveTemplateAttributes(TESTNET_ID, 'zetrix:testnet', attrs)).toEqual(attrs)
+  })
+
+  it('validates nothing: dob and countryOfOrigin are not in the schema, so they are not checked here', () => {
+    expect(validateTemplateAttributes('AI Birthcert', 'zetrix:testnet', { dob: 'bad', countryOfOrigin: 'Narnia' })).toEqual([])
+    expect(validateTemplateAttributes(TESTNET_ID, 'zetrix:testnet', { dob: '17/05/1990' })).toEqual([])
+  })
+
+  it('carries the new testnet pass design id', () => {
+    expect(resolvePassDesignId(TESTNET_ID, 'zetrix:testnet')).toBe(BASIC_TESTNET_PASS_DESIGN_ID)
+    expect(resolvePassDesignId(TESTNET_ID, 'zetrix:testnet')).not.toBe(OLD_BIRTHCERT_TESTNET_PASS_DESIGN_ID)
+  })
+
+  it('no longer recognises the retired testnet AI Birthcert template id', () => {
+    expect(resolvePassDesignId(OLD_TESTNET_BIRTHCERT_ID, 'zetrix:testnet')).toBeUndefined()
+    expect(deriveTemplateAttributes(OLD_TESTNET_BIRTHCERT_ID, 'zetrix:testnet', { agentUsername: 'a' })).toEqual({ agentUsername: 'a' })
+  })
+
+  it('does not match a raw id across networks', () => {
+    expect(resolvePassDesignId(TESTNET_ID, 'zetrix:mainnet')).toBeUndefined()
+    expect(resolvePassDesignId(MAINNET_ID, 'zetrix:testnet')).toBeUndefined()
+  })
+})
+
+describe('Agent Cert names', () => {
+  it.each(['Basic Agent Cert', 'agent cert', 'agent-cert', 'AGENT_CERT', 'BasicAgentCert'])('%s is the Basic one and resolves per network', (name) => {
+    expect(aiBirthcertKindOfName(name)).toBe('basic')
+    expect(resolveTemplateAlias(name, 'zetrix:testnet')).toBe(TESTNET_ID)
+    expect(resolveTemplateAlias(name, 'zetrix:mainnet')).toBe(MAINNET_ID)
+    expect(resolvePassDesignId(name, 'zetrix:testnet')).toBe(BASIC_TESTNET_PASS_DESIGN_ID)
+  })
+
+  it.each(['Verified Agent Cert', 'verified_agent_cert', 'VerifiedAgentCert', 'Agent Cert (verified)'])(
+    '%s is the Verified one and resolves to no template',
+    (name) => {
+      expect(aiBirthcertKindOfName(name)).toBe('verified')
+      expect(isVerifiedAiBirthcertName(name)).toBe(true)
+      expect(resolveTemplateAlias(name, 'zetrix:testnet')).toBeUndefined()
+      expect(resolveTemplateAlias(name, 'zetrix:mainnet')).toBeUndefined()
+    },
+  )
+
+  it('Verified basic Agent Cert is unclear and resolves to no template', () => {
+    expect(aiBirthcertKindOfName('Verified basic Agent Cert')).toBe('unclear')
+    expect(resolveTemplateAlias('Verified basic Agent Cert', 'zetrix:testnet')).toBeUndefined()
+  })
+
+  it('an unrelated name mentioning only "agent" is not the agent credential', () => {
+    expect(aiBirthcertKindOfName('agent identity')).toBeUndefined()
   })
 })
 

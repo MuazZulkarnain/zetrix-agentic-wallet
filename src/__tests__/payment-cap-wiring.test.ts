@@ -3,7 +3,7 @@ import { buildPayers, buildSettlementWiring } from '../index'
 import { loadConfig } from '../config'
 import { assertWithinPaymentCap } from '../payment-guard'
 
-// R1-M01 / R2-M01 (rounds 2-3 review of !80): the config layer producing maxPaymentAmount /
+// R1-M01 / R2-M01 (rounds 2-3 review of an earlier change): the config layer producing maxPaymentAmount /
 // credentialIssuanceCaps was covered, but which auto-pay closure — `pay` (pay_and_fetch, arbitrary
 // URLs) vs `payForCredential` (a known issuer) — got which map was not. An intermediate fix
 // (resolvePaymentCapWiring) pinned the two maps themselves but still left `main()` writing

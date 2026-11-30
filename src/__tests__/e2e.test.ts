@@ -25,6 +25,7 @@ import { MbiClient } from '../clients/mbi-client'
 import { ZidResolverClient } from '../clients/zid-resolver-client'
 import { resolveIssuerProofKeys } from '../clients/resolve-issuer-proof-keys'
 import { createTools, type ToolDeps } from '../mcp-tools'
+import { createAvgPresentationClient } from '../clients/avg-presentation-client'
 import { createVerificationLink, type VerificationLinkInput } from '../orchestrator/verification-qr'
 import { renderQrPng } from '../qr-png'
 import { buildToolContent } from '../tool-result'
@@ -65,6 +66,7 @@ describe('agentic-wallet-mcp prove_identity — end to end', () => {
     const heldVc = {
       id: 'did:zid:vc-1',
       issuer: ISSUER_DID,
+      credentialSubject: { id: 'did:zid:h', verifiedAiBirthcert: { agentName: 'agent-007', ownerVerified: 'true' } },
       proof: [
         { type: 'BbsBlsSignature2020', verificationMethod: `${ISSUER_DID}#delegateKey-6` },
         { type: 'Ed25519Signature2020', verificationMethod: `${ISSUER_DID}#controllerKey` },
@@ -132,8 +134,9 @@ describe('agentic-wallet-mcp prove_identity — end to end', () => {
     })
 
     const tools = createTools({
-      config: { holderDid: 'did:zid:h', zetrixAddress: 'ZTX3H', network: 'zetrix:testnet' },
+      config: { holderDid: 'did:zid:h', zetrixAddress: 'ZTX3H', network: 'zetrix:testnet', oid4vpBaseUrl: OID4VP },
       makeWallet,
+      avgPresentation: createAvgPresentationClient({ baseUrl: OID4VP, fetchImpl: fetchMock as unknown as typeof fetch }),
       payer: vi.fn() as never,
       subscribeDeps: { mbi: {} as never, sign: vi.fn(), pay: vi.fn(), holderDid: 'did:zid:h' },
       // The RAW contract seam the policy tools use; unused by this flow but required by ToolDeps.
@@ -141,7 +144,14 @@ describe('agentic-wallet-mcp prove_identity — end to end', () => {
       createAccount: vi.fn(),
     })
 
-    const out = await tools.prove_identity({ proofRequest: proofRequestHeader(), vc: heldVc })
+    // The query names no claim, so every claim would go: the holder id is outside the defaults, so the owner is asked first,
+    // and nothing reaches MBI or the HSM until the yes comes back.
+    const ask = (await tools.prove_identity({ proofRequest: proofRequestHeader(), vc: heldVc })) as unknown as { status: string; consentId: string; personalClaims: string[] }
+    expect(ask.status).toBe('OWNER_CONSENT_REQUIRED')
+    expect(ask.personalClaims).toEqual(['id'])
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/vp/ext/create'))).toBe(false)
+
+    const out = await tools.prove_identity({ proofRequest: proofRequestHeader(), vc: heldVc, ownerConsent: { consentId: ask.consentId, approved: true } })
 
     expect(out.verified).toBe(true)
     expect(out.presentationId).toBe('req-1')
@@ -188,7 +198,7 @@ describe('agentic-wallet-mcp prove_identity — end to end', () => {
 
     // The same challenge is not answered twice, and the refusal comes before anything else is asked of MBI or the HSM.
     const callsBefore = fetchMock.mock.calls.length
-    await expect(tools.prove_identity({ proofRequest: proofRequestHeader(), vc: heldVc })).rejects.toMatchObject({
+    await expect(tools.prove_identity({ proofRequest: proofRequestHeader(), vc: heldVc, ownerConsent: { consentId: ask.consentId, approved: true } })).rejects.toMatchObject({
       cause: expect.objectContaining({ message: expect.stringMatching(/already been answered/) }),
     })
     const newCalls = fetchMock.mock.calls.slice(callsBefore).map(([u]) => String(u))

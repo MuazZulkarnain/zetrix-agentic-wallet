@@ -97,7 +97,7 @@ function findLeafPath(obj: unknown, key: string): string[] | null {
 }
 
 /** Every leaf dotted path in `obj`, depth-first, in the object's own key order. */
-function flattenLeafPaths(obj: unknown, prefix: string[] = []): string[] {
+export function flattenLeafPaths(obj: unknown, prefix: string[] = []): string[] {
   if (!isRecord(obj)) return prefix.length ? [prefix.join('.')] : []
   return Object.entries(obj).flatMap(([k, v]) => flattenLeafPaths(v, [...prefix, k]))
 }

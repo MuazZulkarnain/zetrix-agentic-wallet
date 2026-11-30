@@ -24,6 +24,7 @@ const KEY_TO_ENV: Record<string, string> = {
   stateDir: 'ZETRIX_WALLET_STATE_DIR',
   walletBeUrl: 'WALLET_BE_URL',
   mbiBaseUrl: 'MBI_BASE_URL',
+  avgBaseUrl: 'AVG_BASE_URL',
 }
 
 const FORBIDDEN_KEYS = ['hsmPassword', 'password', 'HSM_PASSWORD']

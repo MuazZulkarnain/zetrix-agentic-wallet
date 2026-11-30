@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { createX401WalletFactory, type X401WalletFactoryDeps } from '../x401-wallet-factory'
 import type { PresentedNonceStore } from '../clients/presented-nonce-store'
+import { fakeAvgFetch, fakeAvgSignedResult } from './helpers/fake-avg'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -192,5 +193,39 @@ describe('through the real x401 client', () => {
     const again = make({ vc: { id: 'vc-1' }, revealAttribute: [] }).respondToChallenge(header, 'did:zid:h')
     await expect(again).rejects.toMatchObject({ cause: expect.objectContaining({ message: expect.stringMatching(/already been answered/) }) })
     expect(mbi.createVp).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('against a stand-in verification gateway', () => {
+  it('presents only to the configured gateway, and hands back its signed result verbatim', async () => {
+    const BASE = 'https://avg.test'
+    const avg = fakeAvgFetch({ baseUrl: BASE, presentationId: 'req-9', nonce: 'nonce-9', templateId: 'tpl-verified' })
+    vi.stubGlobal('fetch', avg.fetch)
+    const header = Buffer.from(
+      JSON.stringify({
+        verification_data: { requestUri: `${BASE}/v1/presentation/req-9`, nonce: 'nonce-9', expiresAt: '2026-12-31' },
+        credential_requirements: { type: 'AgentIdentity' },
+        request_id: 'req-9',
+        request_uri: `${BASE}/v1/presentation/req-9`,
+        nonce: 'nonce-9',
+      }),
+      'utf8',
+    ).toString('base64url')
+    const make = createX401WalletFactory({
+      config: { network: 'zetrix:testnet', oid4vpBaseUrl: BASE, bindPresentation: true },
+      mbi: makeMbi() as never,
+      signer: { sign: vi.fn().mockResolvedValue({ signBlob: 'hb', publicKey: 'b001holder' }) } as never,
+      signHexBlob: vi.fn().mockResolvedValue({ signBlob: 'sig', publicKey: 'edpk' }),
+      signMessage: vi.fn().mockResolvedValue({ signBlob: 'as', publicKey: 'apk' }),
+      resolveIssuerKeys: vi.fn().mockResolvedValue({ bbsPublicKey: 'bbs', ed25519PublicKey: 'ed' }),
+      answered: makeStore(),
+    })
+
+    const pr = await make({ vc: { id: 'vc-1' }, revealAttribute: [] }).respondToChallenge(header, 'did:zid:h')
+
+    expect(avg.calls.length).toBeGreaterThanOrEqual(2)
+    for (const url of avg.calls) expect(url.startsWith(`${BASE}/`)).toBe(true)
+    const envelope = JSON.parse(Buffer.from(pr.headerValue, 'base64url').toString('utf8'))
+    expect(envelope).toEqual({ payload: fakeAvgSignedResult('req-9'), signature: 'fake-hmac', timestamp: '1764000000' })
   })
 })

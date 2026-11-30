@@ -29,8 +29,7 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
       "It also returns `credentialStatus`, one entry per held credential (at most ten): \"active\", \"revoked\" (the issuer has revoked it: tell the user, it is likely to be refused) or \"unknown\" (the check could not be made, which is a warning and not a finding).",
       "The credentials themselves are returned untouched.",
       "It also returns `publicKey`, this wallet's own public key.",
-      "It is not a secret: show it when the user asks for it, and a sub-agent gives it to the main agent that is applying for its policy credential; do not volunteer it otherwise.",
-      "When the wallet holds a Verified AI Birthcert but no delegation credential, the result also carries `suggestion`: put its `askUser` to the user, and act on it only if they say yes.",
+      "It is not a secret: show it when the user asks for it; do not volunteer it otherwise.",
     ],
     "inputSchema.properties.heldCredentials.description": [
       "VCs the client holds.",
@@ -57,7 +56,7 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
       "In that reply give the QR code, the link, how long it is good for and what the result's `revealed` list says it reveals, and nothing beyond it: do not call wallet_status first to add more, and do not put the owner's name or ID number, the wallet address or the holder DID in the reply unless the `revealed` list includes it or the user asks for it, because a chat message is not private.",
       "With no vc and no credential, it presents the Verified AI Birthcert if it holds one, otherwise the Basic AI Birthcert, and if it holds neither it returns created: false and says to create one first.",
       "Pass credential: \"basic\" to present the Basic AI Birthcert even when a Verified one is held, or credential: \"verified\" to require the Verified one; if the wallet does not hold the kind you name you get created: false and nothing is presented in its place.",
-      "By default it reveals only a standard minimal set (for the Verified AI Birthcert: agentName, evidenceProvider and ownerVerified; for the Basic AI Birthcert: agentUsername); pass revealAttribute to reveal other specific attributes the user asks for, and revealAll: true only when the user explicitly asks to reveal everything.",
+      "By default it reveals only a standard minimal set (for the Verified credential: agentName, evidenceProvider and ownerVerified; for the Basic one: agentName (agentUsername on mainnet, which still issues the AI Birthcert)); pass revealAttribute to reveal other specific attributes the user asks for, and revealAll: true only when the user explicitly asks to reveal everything.",
       "A Basic AI Birthcert does not mean the owner was verified, so say so if that is what was presented.",
       "If the wallet holds only a Basic AI Birthcert and the user asked for proof that the agent is verified, say that the credential is Basic and does not prove the owner was verified, offer to get a Verified one, and make a link only if the user asks to see the Basic one.",
       "The wallet presents the credential to MBI and returns the link, the QR code (as an image and as a PNG file at qrCodePath) and the time the link stops working (5 minutes by default); the link holds only a reference id, and that reference id grants access to the revealed attributes until it expires.",
@@ -95,17 +94,19 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
   "prove_identity": {
     "description": [
       "Answer an x401 PROOF-REQUEST and return the PROOF-RESPONSE header to replay to the resource server.",
-      "If the wallet holds several credentials, pass vc: use the one the request or the verifier's challenge names, and if it names none, prefer the Verified AI Birthcert over the Basic one and say which one you presented.",
-      "The result carries `credentialStatus`: the wallet asks the issuer's service whether the credential has been revoked and only WARNS.",
-      "If `credentialStatus.state` is \"revoked\" the proof was still made, but a verifier is likely to refuse it: tell the user and ask whether they want a new credential.",
+      "The wallet presents only its Verified AI Birthcert, and only to the verification gateway in its own configuration, so there is no credential to pick.",
+      "If it cannot, it presents nothing and the error starts with a code: CREDENTIAL_NOT_HELD (no Verified AI Birthcert is held: get one with subscribe_and_issue), CREDENTIAL_EXPIRED (renew it the same way), CREDENTIAL_REVOKED (tell the user a new one must be issued), UNTRUSTED_VERIFIER (the challenge names a different verifier: tell the user and do not retry), INVALID_PROOF_REQUEST (pass the header exactly as the service sent it), PROOF_REQUEST_EXPIRED (the request is too old: ask the service for a new one) or DISCLOSURE_DECLINED (the owner said no: pass the code on to the service and do not retry).",
+      "The agent name, the evidence provider and the owner-verified flag are shared without asking.",
+      "If the service asks for anything more (such as the owner's name, ID number or assurance level), nothing is shared and the result has status OWNER_CONSENT_REQUIRED with a `question` naming the service: ask the owner that question in chat, wait for their answer and never answer it for them, then call again with the same proofRequest and ownerConsent { consentId, approved }.",
+      "The result carries `credentialStatus`, the issuer's answer on whether the credential has been revoked.",
       "If it is \"unknown\" the check could not be made (the credential was used anyway); say so only if the verifier then refuses it.",
     ],
     "inputSchema.properties.proofRequest.description": [
       "The PROOF-REQUEST header value from the 401 challenge.",
     ],
     "inputSchema.properties.vc.description": [
-      "The VerifiableCredential to present.",
-      "Omit to use the wallet's single locally-cached credential, if there is exactly one — the call fails with a clear error if none or several are cached, so with several, pass it.",
+      "The Verified AI Birthcert to present.",
+      "Omit it to use the one this wallet holds; a credential that is not a Verified AI Birthcert is refused.",
     ],
     "inputSchema.properties.revealAttribute.description": [
       "Dotted disclosure paths to reveal.",
@@ -121,6 +122,17 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
     "inputSchema.properties.issuerKeys.properties.ed25519PublicKey.description": [
       "Issuer's Ed25519 publicKeyHex (matches the VC's Ed25519Signature2020 proof).",
     ],
+    "inputSchema.properties.ownerConsent.description": [
+      "The owner's answer to the question in an OWNER_CONSENT_REQUIRED result.",
+      "Omit it on the first call.",
+      "A yes counts only for the same request, service and claims; a no stops with DISCLOSURE_DECLINED.",
+    ],
+    "inputSchema.properties.ownerConsent.properties.consentId.description": [
+      "The consentId from the OWNER_CONSENT_REQUIRED result this answer is for.",
+    ],
+    "inputSchema.properties.ownerConsent.properties.approved.description": [
+      "true only when the owner said yes in chat to that question; false when they said no.",
+    ],
   },
   "pay_and_fetch": {
     "description": [
@@ -130,109 +142,6 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
       "If `policyCheckUnavailable` is true, the spending policy check could not be completed and nothing was paid; trying again shortly is right.",
       "`reason` says which, in words.",
       "It will not pay the policy-write service: a policy is a spending limit, so use write_policy, which asks the user to confirm.",
-    ],
-  },
-  "apply_delegation_vc": {
-    "description": [
-      "Ask MBI for this agent's AI Delegation Credential: the permission a main agent holds to give a sub-agent a policy credential.",
-      "It is free (no payment) and the wallet saves it.",
-      "Use it when the user asks to let this agent delegate to a sub-agent, or says yes when you offer it (a suggestion on a result); never on your own.",
-      "It needs a Verified AI Birthcert in the wallet (the owner verified with MyDigital ID) and refuses without one (it says what to get); the Basic AI Birthcert does not count.",
-      "Leave agentUsername out: it is the Verified birthcert's agentName, and if you pass a different one the call is refused because MBI and the sub-agent step compare the two.",
-      "The values inside the credential (whether delegation is allowed, how deep it may go) are set by MBI: never offer to choose them and never claim the user did.",
-      "An agent gets one: if the wallet already holds it, or MBI says the account already has one, the result says so (issued: false); do not retry.",
-      "On a refusal relay the message; on \"rate_limited\" wait and do not retry now."
-    ],
-    "inputSchema.properties.agentUsername.description": [
-      "Only to confirm the Verified birthcert's agentName; omit it.",
-      "A different value is refused."
-    ],
-    "inputSchema.properties.purpose.description": [
-      "Optional free text saying what the delegation is for."
-    ],
-    "inputSchema.properties.additionalDetails.description": [
-      "Optional free text."
-    ],
-    "inputSchema.properties.expirationDate.description": [
-      "Optional YYYY-MM-DD, in the future and at most 365 days away.",
-      "Omit for MBI's default of 365 days."
-    ]
-  },
-  "apply_policy_vc": {
-    "description": [
-      "Ask MBI for this main agent's AI Policy Credential: its policy levels (policyA, policyB, policyC) and transfer limit, which services can ask the agent to show.",
-      "It is free (no payment) and the wallet saves it.",
-      "The levels, the limit and the role are set by MBI, not by the agent or the user: never offer to choose them, never promise a particular level, and report the values from the result's \"attributes\".",
-      "The agent needs this before it can give a sub-agent a policy credential.",
-      "It needs a Verified AI Birthcert in the wallet (the Basic one does not count); the agentUsername is its agentName (leave agentUsername out; a different one is refused).",
-      "An agent gets one: if the wallet already holds it, or MBI says the account already has one, the result says so (issued: false); do not retry.",
-      "On a refusal relay the message; on \"rate_limited\" wait and do not retry now."
-    ],
-    "inputSchema.properties.agentUsername.description": [
-      "Only to confirm the Verified AI Birthcert's agentName; omit it.",
-      "A different value is refused."
-    ],
-    "inputSchema.properties.purpose.description": [
-      "Optional free text saying what the policy is for."
-    ],
-    "inputSchema.properties.additionalDetails.description": [
-      "Optional free text."
-    ],
-    "inputSchema.properties.expirationDate.description": [
-      "Optional YYYY-MM-DD, in the future and at most 365 days away.",
-      "Omit for MBI's default of 365 days."
-    ]
-  },
-  "apply_sub_agent_policy_vc": {
-    "description": [
-      "Have MBI issue an AI Policy Credential to a sub-agent, on this main agent's authority.",
-      "Use it when the user wants this agent to give a sub-agent a policy, and the sub-agent has sent its public key.",
-      "It is free (no payment).",
-      "It makes three calls to MBI and answers two proofs itself, one credential each: this agent's Verified AI Birthcert, then its AI Delegation Credential.",
-      "So the wallet must hold the delegation credential and this agent's own AI Policy Credential too (get them with apply_delegation_vc and apply_policy_vc first: it refuses without them and sends nothing); the Basic AI Birthcert does not count.",
-      "Only if apply_policy_vc says MBI already holds this agent's policy credential although this wallet has no copy of it, ask the user to confirm that, and then pass ownPolicyCredentialConfirmedAtMbi: true; never set it on your own.",
-      "Pass subAgentPublicKey exactly as the sub-agent gave it (a sub-agent reads its own from wallet_status, `publicKey`) and the sub-agent's own agentUsername.",
-      "On success the result has a vcId and the sub-agent's address, and the credential is NOT in it: this agent never holds it.",
-      "Give the vcId to the sub-agent and tell it to call download_policy_vc from its own wallet; never try to download it from this wallet.",
-      "MBI chooses every value in the credential (this agent's own levels, and a limit it caps), so never promise the sub-agent a level or a limit.",
-      "Never call it again for the same sub-agent after a result with issued: true, or when MBI says the sub-agent already holds one.",
-      "If issued is false, relay the message.",
-      "When safeToStartAgain is true nothing was issued and a new attempt may be made once the cause is fixed; when it is false do not retry.",
-      "Do not retry on \"rate_limited\"."
-    ],
-    "inputSchema.properties.subAgentPublicKey.description": [
-      "The sub-agent's public key, exactly as it sent it.",
-      "The credential is issued to the address this key makes."
-    ],
-    "inputSchema.properties.agentUsername.description": [
-      "The sub-agent's own username, not this agent's."
-    ],
-    "inputSchema.properties.purpose.description": [
-      "Optional free text saying what the sub-agent is for."
-    ],
-    "inputSchema.properties.additionalDetails.description": [
-      "Optional free text."
-    ],
-    "inputSchema.properties.expirationDate.description": [
-      "Optional YYYY-MM-DD, in the future.",
-      "Omit for MBI's default; it is never later than this agent's own policy credential."
-    ],
-    "inputSchema.properties.ownPolicyCredentialConfirmedAtMbi.description": [
-      "Only after the USER has confirmed that MBI already holds this agent's own AI Policy Credential although this wallet has no saved copy of it.",
-      "Never set it on your own."
-    ]
-  },
-  "download_policy_vc": {
-    "description": [
-      "Fetch the AI Policy Credential that MBI issued to THIS wallet as a sub-agent, using the vcId the main agent gave you, and save it.",
-      "Call it from the sub-agent's own wallet; the main agent cannot fetch it for you and the wallet only ever asks for its own address.",
-      "A credential can be downloaded ONCE: MBI marks it taken as it answers, so if the answer is lost it cannot be fetched again.",
-      "So call it once, never retry it, and if the result says the outcome is unknown or that it is not available, tell the user and stop.",
-      "If this wallet already holds a valid policy credential, it refuses before asking MBI, because the new one would replace it.",
-      "The values in the credential were chosen by MBI; report them from the result's \"attributes\"."
-    ],
-    "inputSchema.properties.vcId.description": [
-      "The credential's id exactly as the main agent gave it; it starts with \"did:zid:\"."
     ],
   },
   "get_template_schema": {
@@ -982,7 +891,6 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
       "That does NOT mean the fee was refunded — never tell the user they were not charged; give them paymentReceipt for support.",
       "The wallet has already DISCARDED the dead receipt, so nothing is blocking a new purchase: if the user wants the credential, call request_ai_birthcert_verification again and it pays normally.",
       "That is the fee AGAIN, so ask them first rather than calling it on their behalf.",
-      "When the wallet holds a Verified AI Birthcert but no delegation credential, the result also carries `suggestion`: put its `askUser` to the user, and act on it only if they say yes.",
     ],
   },
   "clear_stuck_payment_receipt": {
@@ -1051,6 +959,35 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
     ],
     "inputSchema.properties.dryRun.description": [
       "Resolve and price the transfer, then stop without signing or sending.",
+    ],
+  },
+  "search_registry": {
+    "description": [
+      "Search the Zetrix Registry for a listed service (an agent service, skill, MCP server or tool API) by keyword.",
+      "Only active (Listed) entries are ever returned; no match is an empty `results` list, not an error.",
+      "Each result carries its `id`, `name`, `type`, `endpoint`, `description`, `requiredCredential` and `allowedClaims`.",
+      "Use only an endpoint a result gives you.",
+      "When this returns `registryUnavailable: true`, tell the user the registry could not be reached and do not guess or invent an endpoint.",
+    ],
+    "inputSchema.properties.keyword.description": [
+      "What to search for, 2 to 100 characters (for example \"translation\" or a service name).",
+    ],
+    "inputSchema.properties.type.description": [
+      "Optional: return only entries of this type.",
+    ],
+    "inputSchema.properties.limit.description": [
+      "How many results at most, 1 to 50.",
+      "Defaults to 10.",
+    ],
+  },
+  "get_registry_entry": {
+    "description": [
+      "Read one Zetrix Registry entry by the `id` that search_registry returned, with its agent card (protocol, x402 support, supported trust and capability tags).",
+      "An entry that is suspended or no longer listed comes back as `found: false` with a reason and no details: do not use it.",
+      "When this returns `registryUnavailable: true`, tell the user the registry could not be reached and do not guess or invent an endpoint.",
+    ],
+    "inputSchema.properties.id.description": [
+      "The registry entry id, as search_registry returned it.",
     ],
   },
 }

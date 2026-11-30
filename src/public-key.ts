@@ -1,8 +1,7 @@
 /**
  * The wallet's own public key in Zetrix's encoded form, for wallet_status.
  *
- * A sub-agent hands its public key to the main agent that applies for its policy credential (apply_sub_agent_policy_vc), and MBI reads
- * that key with the Zetrix SDK, which wants the encoded form: `b001` + the 32-byte key + a 4-byte checksum, 76 hex characters (the
+ * It is shown in the encoded form the Zetrix SDK reads: `b001` + the 32-byte key + a 4-byte checksum, 76 hex characters (the
  * checksum is the first four bytes of a double SHA-256 over `b001` + the key). Wallet BE may hand the wallet either that form or the raw
  * 32-byte key (see onboard.ts), so a raw one is encoded here. A public key is not a secret: it is already sent in every signed request.
  */

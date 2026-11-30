@@ -8,7 +8,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > Entries for 0.5.0 and earlier were reconstructed from commit history when this file was
 > introduced in 0.6.0, so they summarise each release rather than being exhaustive.
 
-## [Unreleased]
+## [1.0.0] — 30 November 2026
+
+### Changed
+
+- **Testnet now issues and presents the Agent Cert templates; mainnet is unchanged.** On testnet the Verified credential is the Verified Agent Cert 1.1.0 (`did:zid:6275ce616055a44632c86aeea9176232fb24f9a6c6d4fe0cf7c3f5de97ad2da4`, claims under `verifiedAgentCert`) and the Basic one is the Basic Agent Cert 1.0.0 (`did:zid:3156551c0f6c2eefe1980d8c4bc350650b928640ae767450cfaf45e774bc63aa`, claims under `basicAgentCert`, pass design `did:zid:7e13e2179f1d337f4d09aa3d680a45bba077f7304fa28c163a0026098309dbdd`). The Basic Agent Cert holds only `agentName` (required) and `agentPurpose`, so on testnet the wallet no longer derives `id` from `agentUsername` or checks `dob` and `countryOfOrigin`. A name with "Agent Cert" in it is read like an AI Birthcert name ("Basic Agent Cert" resolves to the Basic template; "Verified Agent Cert" is the Verified one). `prove_identity` accepts a Verified credential under either root, and `create_verification_qr`'s standard reveal set follows the network: on testnet `verifiedAgentCert.agentName`, `.evidenceProvider` and `.ownerVerified` for the Verified one and `basicAgentCert.agentName` for the Basic one. Mainnet keeps the AI Birthcert templates, roots, derivation, checks and reveal sets. A Basic or Verified AI Birthcert issued on testnet before this change is no longer recognised as either kind there: issue the Agent Cert.
+- **`prove_identity` presents only the Verified AI Birthcert, and only to the verification gateway in the wallet's own configuration.** With `vc` omitted it picks the cached Verified AI Birthcert by itself, even when a Basic one is also held, instead of failing when several credentials are cached. It refuses, presenting nothing, with an error that starts with a code: `CREDENTIAL_NOT_HELD`, `CREDENTIAL_EXPIRED`, `CREDENTIAL_REVOKED`, `UNTRUSTED_VERIFIER` or `INVALID_PROOF_REQUEST`.
+- **A revoked credential is now refused, not just warned about.** The revocation check runs before the proof is made, so the first call can take a few seconds longer when the issuer's service is slow. An `unknown` answer still presents, with the existing warning.
+
+### Added
+
+- **`AVG_BASE_URL` (config-file key `avgBaseUrl`) sets the verification gateway.** When set it becomes the verifier and replaces `OID4VP_BASE_URL`; it must be https, or plain http for localhost. With neither set, the wallet presents to the network's gateway: `https://avg.myegdev2.com` on testnet, `https://avg.zetrix.com` on mainnet. An explicit `OID4VP_BASE_URL` still wins over that default, and is now held to the same https rule (a bad value is ignored with a warning).
+- **`search_registry` and `get_registry_entry` find services in the Zetrix Registry.** `search_registry` takes a keyword (2 to 100 characters), an optional `type` and a `limit` (1 to 50, default 10) and returns only active (Listed) entries; `get_registry_entry` reads one entry by its id with its agent card, and reports a suspended or unlisted entry as `found: false` with no details. Both are free and read-only. A registry that does not answer within 5 seconds is reported as `registryUnavailable: true` with no results. The wallet registers 23 tools.
+- **`REGISTRY_BASE_URL` sets the Zetrix Registry.** It defaults per network (testnet `https://agent-registry.myegdev2.com`, mainnet `https://agent-registry.zetrix.com`); it must be https, or plain http for localhost.
+- **`prove_identity` asks the owner before sharing personal claims.** The agent name, the evidence provider and the owner-verified flag are shared without asking. When the request would disclose anything else, the wallet builds nothing and returns `status: "OWNER_CONSENT_REQUIRED"` with a `question` naming the service as the gateway serves it and a `consentId`; the agent asks the owner and calls again with `ownerConsent: { consentId, approved }`. A yes counts only for that request, service and set of claims, and the proof reveals exactly the claims that were asked about. A path naming a whole group of claims is asked about claim by claim. With no way to read the request first, `prove_identity` presents nothing. A no cancels the request at the gateway and fails with `DISCLOSURE_DECLINED`; a request past its life fails with `PROOF_REQUEST_EXPIRED`.
+
+### Removed
+
+- **BREAKING: the AI Delegation and AI Policy Credential tools are gone: `apply_delegation_vc`, `apply_policy_vc`, `apply_sub_agent_policy_vc` and `download_policy_vc`.** They shipped in 0.19.0, on testnet only. Access between agents no longer uses credentials, sub-agents or delegation: it is governed by the on-chain spending policy, which Wallet BE enforces, so the credential flow will not go further. An agent that calls one of these tools now gets an unknown-tool error. The wallet registers 21 tools.
+- **The `suggestion` to get a delegation credential no longer rides on `wallet_status` or `check_ai_birthcert_verification`.** Both results are otherwise unchanged.
+- **The `AI_DELEGATION_TEMPLATE_ID` and `AI_POLICY_TEMPLATE_ID` settings are no longer read.** Leaving them set does nothing.
+- `wallet_status` still returns the wallet's own public key (`publicKey`). Its description no longer says a sub-agent hands it to a main agent: it is shown when the user asks for it and not volunteered otherwise.
 
 ## [0.19.0] — 30 October 2026
 

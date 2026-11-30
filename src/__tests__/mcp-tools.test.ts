@@ -33,6 +33,10 @@ function makeDeps() {
     config: { holderDid: 'did:zid:h', zetrixAddress: 'ZTX3H', network: 'zetrix:testnet' },
     makeWallet: makeWallet as never,
     payer,
+    avgPresentation: {
+      preview: vi.fn().mockResolvedValue({ credentialQuery: { credentials: [{ id: 'tpl', claims: [{ path: ['ownerVerified'] }] }] }, serviceName: 'Test service', state: 'st' }),
+      abort: vi.fn().mockResolvedValue(true),
+    },
     subscribeDeps: { mbi: mbi as never, sign, pay, holderDid: 'did:zid:h' },
     createAccount,
     saveAccount,
@@ -132,11 +136,15 @@ describe('createTools', () => {
 
   it('prove_identity builds a per-request wallet from the client VC and delegates', async () => {
     const { deps, wallet, makeWallet } = makeDeps()
-    const out = await createTools(deps).prove_identity({
-      proofRequest: 'REQ', vc: { id: 'vc-1' }, revealAttribute: ['mykad.name'],
-    })
-    expect(makeWallet).toHaveBeenCalledWith({ vc: { id: 'vc-1' }, revealAttribute: ['mykad.name'] })
-    expect(wallet.respondToChallenge).toHaveBeenCalledWith('REQ', 'did:zid:h')
+    const vc = { id: 'vc-1', credentialSubject: { verifiedAiBirthcert: { ownerVerified: 'true' } } }
+    const proofRequest = Buffer.from(JSON.stringify({ request_id: 'req-1', request_uri: 'https://avg.test/v1/presentation/req-1' }), 'utf8').toString('base64url')
+    const tools = createTools({ ...deps, config: { ...deps.config, oid4vpBaseUrl: 'https://avg.test', aiBirthcertVerifiedTemplateId: 'tpl-verified' } })
+    // mykad.name is outside the defaults, so the owner is asked first.
+    const ask = (await tools.prove_identity({ proofRequest, vc, revealAttribute: ['mykad.name'] })) as unknown as { consentId: string }
+    expect(makeWallet).not.toHaveBeenCalled()
+    const out = await tools.prove_identity({ proofRequest, vc, revealAttribute: ['mykad.name'], ownerConsent: { consentId: ask.consentId, approved: true } })
+    expect(makeWallet).toHaveBeenCalledWith({ vc, revealAttribute: ['mykad.name'] })
+    expect(wallet.respondToChallenge).toHaveBeenCalledWith(proofRequest, 'did:zid:h')
     expect(out).toEqual({ proofResponseHeader: 'HDR', verified: true, presentationId: 'req-1' })
   })
 
@@ -158,7 +166,7 @@ describe('createTools', () => {
     const { deps, mbi } = makeDeps()
     await createTools(deps).subscribe_and_issue({ templateId: 'AI Birthcert', attributes: { name: 'x' } })
     const sentData = JSON.parse((mbi.applyChallenge.mock.calls[0][0] as { data: string }).data)
-    expect(sentData[0].templateId).toBe('did:zid:3c0fb79adff08e14e06dcd6e3243205010dd65f533434a3d96c55575d1d3d959')
+    expect(sentData[0].templateId).toBe('did:zid:3156551c0f6c2eefe1980d8c4bc350650b928640ae767450cfaf45e774bc63aa')
   })
 
   it('subscribe_and_issue resolves the alias to the mainnet id when configured for mainnet', async () => {
@@ -176,11 +184,11 @@ describe('createTools', () => {
     expect(sentData[0].templateId).toBe('did:zid:t')
   })
 
-  it('subscribe_and_issue includes the Basic Birthcert passDesignId (testnet) when issuing the birthcert alias', async () => {
+  it('subscribe_and_issue includes the Basic Agent Cert passDesignId (testnet) when issuing the birthcert alias', async () => {
     const { deps, mbi } = makeDeps()
     await createTools(deps).subscribe_and_issue({ templateId: 'AI Birthcert', attributes: { name: 'x' } })
     const sentData = JSON.parse((mbi.applyChallenge.mock.calls[0][0] as { data: string }).data)
-    expect(sentData[0].passDesignId).toBe('did:zid:bb7202482ef6053be6d46ad8e2190b0ba1e3b2024d24ce7f37bc4c3747e2378f')
+    expect(sentData[0].passDesignId).toBe('did:zid:7e13e2179f1d337f4d09aa3d680a45bba077f7304fa28c163a0026098309dbdd')
   })
 
   it('subscribe_and_issue includes the Basic Birthcert passDesignId (mainnet) when configured for mainnet', async () => {
@@ -214,37 +222,42 @@ describe('createTools', () => {
     expect(out.issued).toBe(true)
   })
 
-  it('subscribe_and_issue derives the birthcert id attribute from agentUsername when id is not supplied', async () => {
+  it('subscribe_and_issue derives the birthcert id attribute from agentUsername when id is not supplied (mainnet AI Birthcert)', async () => {
     const { deps, mbi } = makeDeps()
+    deps.config.network = 'zetrix:mainnet'
     await createTools(deps).subscribe_and_issue({ templateId: 'AI Birthcert', attributes: { agentUsername: 'agent-007' } })
     const sentData = JSON.parse((mbi.applyChallenge.mock.calls[0][0] as { data: string }).data)
     expect(sentData[0].metadata).toEqual({ agentUsername: 'agent-007', id: 'agent-007' })
   })
 
-  it('subscribe_and_issue does not overwrite a caller-supplied birthcert id', async () => {
+  it('subscribe_and_issue does not overwrite a caller-supplied birthcert id (mainnet AI Birthcert)', async () => {
     const { deps, mbi } = makeDeps()
+    deps.config.network = 'zetrix:mainnet'
     await createTools(deps).subscribe_and_issue({ templateId: 'AI Birthcert', attributes: { agentUsername: 'agent-007', id: 'custom-id' } })
     const sentData = JSON.parse((mbi.applyChallenge.mock.calls[0][0] as { data: string }).data)
     expect(sentData[0].metadata).toEqual({ agentUsername: 'agent-007', id: 'custom-id' })
   })
 
-  it('subscribe_and_issue rejects an invalid birthcert dob without paying', async () => {
+  it('subscribe_and_issue rejects an invalid birthcert dob without paying (mainnet AI Birthcert)', async () => {
     const { deps, mbi, pay } = makeDeps()
+    deps.config.network = 'zetrix:mainnet'
     const out = await createTools(deps).subscribe_and_issue({ templateId: 'AI Birthcert', attributes: { dob: '1990/05/17' } })
     expect(out).toEqual({ issued: false, reason: expect.stringMatching(/YYYY-MM-DD/) })
     expect(mbi.applyChallenge).not.toHaveBeenCalled()
     expect(pay).not.toHaveBeenCalled()
   })
 
-  it('subscribe_and_issue rejects an invalid birthcert countryOfOrigin without paying', async () => {
+  it('subscribe_and_issue rejects an invalid birthcert countryOfOrigin without paying (mainnet AI Birthcert)', async () => {
     const { deps, mbi } = makeDeps()
+    deps.config.network = 'zetrix:mainnet'
     const out = await createTools(deps).subscribe_and_issue({ templateId: 'AI Birthcert', attributes: { countryOfOrigin: 'Narnia' } })
     expect(out).toEqual({ issued: false, reason: expect.stringMatching(/ISO 3166/) })
     expect(mbi.applyChallenge).not.toHaveBeenCalled()
   })
 
-  it('subscribe_and_issue accepts a valid birthcert dob and countryOfOrigin', async () => {
+  it('subscribe_and_issue accepts a valid birthcert dob and countryOfOrigin (mainnet AI Birthcert)', async () => {
     const { deps, mbi } = makeDeps()
+    deps.config.network = 'zetrix:mainnet'
     await createTools(deps).subscribe_and_issue({
       templateId: 'AI Birthcert',
       attributes: { agentUsername: 'agent-007', dob: '1990-05-17', countryOfOrigin: 'MY' },
@@ -253,8 +266,9 @@ describe('createTools', () => {
     expect(sentData[0].metadata).toEqual({ agentUsername: 'agent-007', id: 'agent-007', dob: '1990-05-17', countryOfOrigin: 'MY' })
   })
 
-  it('subscribe_and_issue hides the auto-derived "id" key from the schema surfaced back to the caller', async () => {
+  it('subscribe_and_issue hides the auto-derived "id" key from the schema surfaced back to the caller (mainnet AI Birthcert)', async () => {
     const { deps } = makeDeps()
+    deps.config.network = 'zetrix:mainnet'
     const resolveTemplateFields = vi.fn().mockResolvedValue({
       required: ['agentUsername', 'id'],
       allKeys: ['agentUsername', 'id', 'dob', 'countryOfOrigin'],
@@ -262,6 +276,18 @@ describe('createTools', () => {
     const out = await createTools({ ...deps, subscribeDeps: { ...deps.subscribeDeps, resolveTemplateFields } })
       .subscribe_and_issue({ templateId: 'AI Birthcert', attributes: { agentUsername: 'agent-007' } })
     expect(out.schema).toEqual({ required: ['agentUsername'], optional: ['dob', 'countryOfOrigin'] })
+  })
+
+  it('subscribe_and_issue sends the testnet Basic Agent Cert attributes as given: no id derived, no dob/countryOfOrigin checks', async () => {
+    const { deps, mbi } = makeDeps()
+    await createTools(deps).subscribe_and_issue({
+      templateId: 'Basic Agent Cert',
+      attributes: { agentName: 'Agent 007', agentPurpose: 'testing', agentUsername: 'agent-007', dob: '1990/05/17', countryOfOrigin: 'Narnia' },
+    })
+    const sentData = JSON.parse((mbi.applyChallenge.mock.calls[0][0] as { data: string }).data)
+    expect(sentData[0].templateId).toBe('did:zid:3156551c0f6c2eefe1980d8c4bc350650b928640ae767450cfaf45e774bc63aa')
+    expect(sentData[0].passDesignId).toBe('did:zid:7e13e2179f1d337f4d09aa3d680a45bba077f7304fa28c163a0026098309dbdd')
+    expect(sentData[0].metadata).toEqual({ agentName: 'Agent 007', agentPurpose: 'testing', agentUsername: 'agent-007', dob: '1990/05/17', countryOfOrigin: 'Narnia' })
   })
 
   it('subscribe_and_issue hides the auto-filled "agentDid" key from the schema surfaced back to the caller', async () => {
@@ -330,34 +356,23 @@ describe('createTools', () => {
     expect(cache.list).not.toHaveBeenCalled()
   })
 
-  it('prove_identity auto-loads the single valid cached VC when vc is omitted', async () => {
+  it('prove_identity auto-loads the cached Verified VC when vc is omitted', async () => {
     const { deps, makeWallet } = makeDeps()
+    const vc = { id: 'vc-1', credentialSubject: { verifiedAiBirthcert: { ownerVerified: 'true' } } }
     const cache = {
-      get: vi.fn(),
+      get: vi.fn(async (id: string) => (id === 'tpl-verified' ? { templateId: id, vc, issuedAt: '2026-01-01T00:00:00Z' } : null)),
       set: vi.fn(),
-      list: vi.fn().mockResolvedValue([{ templateId: 'did:zid:t1', vc: { id: 'cached-1' }, issuedAt: '2026-01-01T00:00:00Z' }]),
+      list: vi.fn(),
     }
-    await createTools({ ...deps, cache }).prove_identity({ proofRequest: 'REQ' })
-    expect(makeWallet).toHaveBeenCalledWith({ vc: { id: 'cached-1' }, revealAttribute: undefined, issuerKeys: undefined })
+    await createTools({ ...deps, cache, config: { ...deps.config, oid4vpBaseUrl: 'https://avg.test', aiBirthcertVerifiedTemplateId: 'tpl-verified' } }).prove_identity({ proofRequest: Buffer.from(JSON.stringify({ request_id: 'req-1', request_uri: 'https://avg.test/v1/presentation/req-1' }), 'utf8').toString('base64url') })
+    // The reveal list is the one read from the verifier's request, pinned so the proof shows exactly what was checked.
+    expect(makeWallet).toHaveBeenCalledWith({ vc, revealAttribute: ['verifiedAiBirthcert.ownerVerified'], issuerKeys: undefined })
   })
 
-  it('prove_identity throws a clear error when vc is omitted and nothing is cached', async () => {
+  it('prove_identity refuses with CREDENTIAL_NOT_HELD when vc is omitted and nothing is cached', async () => {
     const { deps } = makeDeps()
-    const cache = { get: vi.fn(), set: vi.fn(), list: vi.fn().mockResolvedValue([]) }
-    await expect(createTools({ ...deps, cache }).prove_identity({ proofRequest: 'REQ' })).rejects.toThrow(/no valid credential is cached/)
-  })
-
-  it('prove_identity throws a clear error when vc is omitted and multiple credentials are cached', async () => {
-    const { deps } = makeDeps()
-    const cache = {
-      get: vi.fn(),
-      set: vi.fn(),
-      list: vi.fn().mockResolvedValue([
-        { templateId: 'did:zid:t1', vc: { id: 'a' }, issuedAt: '2026-01-01T00:00:00Z' },
-        { templateId: 'did:zid:t2', vc: { id: 'b' }, issuedAt: '2026-01-01T00:00:00Z' },
-      ]),
-    }
-    await expect(createTools({ ...deps, cache }).prove_identity({ proofRequest: 'REQ' })).rejects.toThrow(/multiple credentials are cached/)
+    const cache = { get: vi.fn().mockResolvedValue(null), set: vi.fn(), list: vi.fn().mockResolvedValue([]) }
+    await expect(createTools({ ...deps, cache, config: { ...deps.config, oid4vpBaseUrl: 'https://avg.test', aiBirthcertVerifiedTemplateId: 'tpl-verified' } }).prove_identity({ proofRequest: Buffer.from(JSON.stringify({ request_id: 'req-1', request_uri: 'https://avg.test/v1/presentation/req-1' }), 'utf8').toString('base64url') })).rejects.toMatchObject({ code: 'CREDENTIAL_NOT_HELD' })
   })
 
   it('query_contract delegates to the injected queryContract dep', async () => {
@@ -397,8 +412,9 @@ describe('get_template_schema', () => {
     expect(out.templateId).toMatch(/^did:zid:/)
   })
 
-  it('hides attributes the wallet fills in itself (agentDid and alias-derived keys)', async () => {
+  it('hides attributes the wallet fills in itself (agentDid and alias-derived keys; mainnet AI Birthcert derives id)', async () => {
     const { deps } = makeDeps()
+    deps.config.network = 'zetrix:mainnet'
     const resolveTemplateFields = vi.fn().mockResolvedValue({ required: ['agentDid', 'agentUsername'], allKeys: ['agentDid', 'agentUsername', 'id'] })
 
     const out = await createTools({ ...deps, subscribeDeps: { ...deps.subscribeDeps, resolveTemplateFields } })
@@ -544,7 +560,7 @@ describe('createTools — AI Birthcert verification', () => {
   // asking "what does this cost?" could mint a credential carrying whatever attributes the pricing
   // call invented. POST /v1/vc/pay/quote cannot issue, which is why preflight uses it instead.
   describe('credential_preflight pricing a template credential', () => {
-    const TPL = 'did:zid:3c0fb79adff08e14e06dcd6e3243205010dd65f533434a3d96c55575d1d3d959'
+    const TPL = 'did:zid:3156551c0f6c2eefe1980d8c4bc350650b928640ae767450cfaf45e774bc63aa'
     const JMYR = 'ZTX3WeinXtt28YMyr4vUZ14ddTgEMGeuc1e6b'
 
     function templateDeps() {
@@ -691,7 +707,7 @@ describe('createTools — AI Birthcert verification', () => {
 
 // the tool layer decides which template is the Basic AI Birthcert for the note, from the network's alias.
 describe('credential_preflight: the Basic-or-Verified note, through the tool', () => {
-  const BASIC_TESTNET = 'did:zid:3c0fb79adff08e14e06dcd6e3243205010dd65f533434a3d96c55575d1d3d959'
+  const BASIC_TESTNET = 'did:zid:3156551c0f6c2eefe1980d8c4bc350650b928640ae767450cfaf45e774bc63aa'
 
   it('is on a Basic AI Birthcert asked for by its name', async () => {
     const { deps } = makeDeps()
@@ -751,7 +767,7 @@ describe('credential_preflight: the Basic-or-Verified note, through the tool', (
     const out = (await createTools({
       ...deps,
       queryTokenBalance: vi.fn().mockResolvedValue({ token: 'JMYR', balance: '5000000', decimals: 6, display: '5 JMYR' }),
-    }).credential_preflight({ credential: 'did:zid:9641ee92552e9bcec672f300b071ff86d340ac78c83c225e95971cab8108fb80' })) as { choice?: string }
+    }).credential_preflight({ credential: 'did:zid:6275ce616055a44632c86aeea9176232fb24f9a6c6d4fe0cf7c3f5de97ad2da4' })) as { choice?: string }
 
     expect(out.choice).toBeUndefined()
   })
@@ -771,8 +787,8 @@ describe('credential_preflight: the Basic-or-Verified note, through the tool', (
 
 describe('create_verification_qr', () => {
   const link = { created: true, link: 'https://link.myid.test/agentic-verify?referenceId=v2-1', referenceId: 'v2-1' }
-  const VERIFIED = 'did:zid:9641ee92552e9bcec672f300b071ff86d340ac78c83c225e95971cab8108fb80'
-  const BASIC_TESTNET = 'did:zid:3c0fb79adff08e14e06dcd6e3243205010dd65f533434a3d96c55575d1d3d959'
+  const VERIFIED = 'did:zid:6275ce616055a44632c86aeea9176232fb24f9a6c6d4fe0cf7c3f5de97ad2da4'
+  const BASIC_TESTNET = 'did:zid:3156551c0f6c2eefe1980d8c4bc350650b928640ae767450cfaf45e774bc63aa'
   const BASIC_MAINNET = 'did:zid:19091d19049abb8869b4b8e2f4a887bd1d1d86e5f5ebd0c8297000255f67765b'
   const OTHER = 'did:zid:c042e49e55ffe1b0ee835e6a8b3d1aec720fb1cb01dca17c4b3e5c2194949a6c'
   type Held = { templateId: string; vc: unknown; validUntil?: string }
@@ -993,13 +1009,13 @@ describe('create_verification_qr', () => {
       id: 'verified-vc',
       credentialSubject: {
         id: 'did:zid:h',
-        verifiedAiBirthcert: { agentName: 'a', ownerName: 'n', ownerId: 'i', evidenceProvider: 'e', ownerVerified: true, dob: 'd' },
+        verifiedAgentCert: { agentName: 'a', ownerName: 'n', ownerId: 'i', evidenceProvider: 'e', ownerVerified: true, dob: 'd' },
       },
     }
-    const basicVc = { id: 'basic-vc', credentialSubject: { id: 'did:zid:h', aiBirthcert: { agentUsername: 'u', id: 'u' } } }
-    const STANDARD_VERIFIED = ['verifiedAiBirthcert.agentName', 'verifiedAiBirthcert.evidenceProvider', 'verifiedAiBirthcert.ownerVerified']
+    const basicVc = { id: 'basic-vc', credentialSubject: { id: 'did:zid:h', basicAgentCert: { agentName: 'u', agentPurpose: 'p' } } }
+    const STANDARD_VERIFIED = ['verifiedAgentCert.agentName', 'verifiedAgentCert.evidenceProvider', 'verifiedAgentCert.ownerVerified']
 
-    it('reveals agentName, evidenceProvider and ownerVerified for the Verified AI Birthcert, and says it was the default', async () => {
+    it('reveals agentName, evidenceProvider and ownerVerified for the Verified Agent Cert, and says it was the default', async () => {
       const { deps } = makeDeps()
       const createVerificationLink = vi.fn().mockResolvedValue(link)
 
@@ -1009,7 +1025,7 @@ describe('create_verification_qr', () => {
       expect(out).toMatchObject({ revealedByDefault: true, credentialUsed: 'Verified AI Birthcert' })
     })
 
-    it('reveals only the agent username for the Basic AI Birthcert, and says what a Basic credential does not show', async () => {
+    it('reveals only the agent name for the Basic Agent Cert, and says what a Basic credential does not show', async () => {
       const { deps } = makeDeps()
       const createVerificationLink = vi.fn().mockResolvedValue({ ...link, message: 'Show the user the QR.' })
 
@@ -1017,7 +1033,7 @@ describe('create_verification_qr', () => {
         message: string
       }
 
-      expect(createVerificationLink.mock.calls[0][0].revealAttribute).toEqual(['aiBirthcert.agentUsername'])
+      expect(createVerificationLink.mock.calls[0][0].revealAttribute).toEqual(['basicAgentCert.agentName'])
       expect(out.message).toMatch(/Basic AI Birthcert/)
       expect(out.message).toMatch(/does not mean the owner was verified/)
     })
@@ -1047,10 +1063,10 @@ describe('create_verification_qr', () => {
       const createVerificationLink = vi.fn().mockResolvedValue(link)
 
       const out = await createTools({ ...holding(deps, { templateId: VERIFIED, vc: verifiedVc }), createVerificationLink }).create_verification_qr({
-        revealAttribute: ['verifiedAiBirthcert.ownerName'],
+        revealAttribute: ['verifiedAgentCert.ownerName'],
       })
 
-      expect(createVerificationLink.mock.calls[0][0].revealAttribute).toEqual(['verifiedAiBirthcert.ownerName'])
+      expect(createVerificationLink.mock.calls[0][0].revealAttribute).toEqual(['verifiedAgentCert.ownerName'])
       expect(out).not.toHaveProperty('revealedByDefault')
     })
 
@@ -1067,23 +1083,23 @@ describe('create_verification_qr', () => {
     it('reveals only the standard attributes the credential actually has', async () => {
       const { deps } = makeDeps()
       const createVerificationLink = vi.fn().mockResolvedValue(link)
-      const noProvider = { ...verifiedVc, credentialSubject: { id: 'did:zid:h', verifiedAiBirthcert: { agentName: 'a', ownerVerified: true, ownerName: 'n' } } }
+      const noProvider = { ...verifiedVc, credentialSubject: { id: 'did:zid:h', verifiedAgentCert: { agentName: 'a', ownerVerified: true, ownerName: 'n' } } }
 
       await createTools({ ...holding(deps, { templateId: VERIFIED, vc: noProvider }), createVerificationLink }).create_verification_qr({})
 
-      expect(createVerificationLink.mock.calls[0][0].revealAttribute).toEqual(['verifiedAiBirthcert.agentName', 'verifiedAiBirthcert.ownerVerified'])
+      expect(createVerificationLink.mock.calls[0][0].revealAttribute).toEqual(['verifiedAgentCert.agentName', 'verifiedAgentCert.ownerVerified'])
     })
 
     it('refuses, naming what the credential has, when none of the standard attributes are there', async () => {
       const { deps } = makeDeps()
       const createVerificationLink = vi.fn()
-      const odd = { id: 'odd', credentialSubject: { id: 'did:zid:h', verifiedAiBirthcert: { ownerName: 'n', dob: 'd' } } }
+      const odd = { id: 'odd', credentialSubject: { id: 'did:zid:h', verifiedAgentCert: { ownerName: 'n', dob: 'd' } } }
 
       const out = await createTools({ ...holding(deps, { templateId: VERIFIED, vc: odd }), createVerificationLink }).create_verification_qr({})
 
       expect(out).toMatchObject({ created: false })
       expect((out as { reason: string }).reason).toMatch(/standard set/)
-      expect((out as { reason: string }).reason).toContain('verifiedAiBirthcert.ownerName')
+      expect((out as { reason: string }).reason).toContain('verifiedAgentCert.ownerName')
       expect(createVerificationLink).not.toHaveBeenCalled()
     })
 
@@ -1105,6 +1121,45 @@ describe('create_verification_qr', () => {
       })
 
       expect(createVerificationLink.mock.calls[0][0].revealAttribute).toBeUndefined()
+    })
+
+    describe('on mainnet, which still issues the AI Birthcert templates', () => {
+      const MAINNET_VERIFIED = 'did:zid:2d8f9476809fe20de103c43438f738a122ef53665e0b615b7414bdf1f1b19b52'
+      const onMainnet = (deps: ReturnType<typeof makeDeps>['deps'], ...held: Held[]) => ({
+        ...deps,
+        cache: cacheOf(...held),
+        config: { ...deps.config, network: 'zetrix:mainnet', aiBirthcertVerifiedTemplateId: MAINNET_VERIFIED },
+      })
+      const mainnetVerifiedVc = {
+        id: 'verified-vc',
+        credentialSubject: {
+          id: 'did:zid:h',
+          verifiedAiBirthcert: { agentName: 'a', ownerName: 'n', ownerId: 'i', evidenceProvider: 'e', ownerVerified: true, dob: 'd' },
+        },
+      }
+      const mainnetBasicVc = { id: 'basic-vc', credentialSubject: { id: 'did:zid:h', aiBirthcert: { agentUsername: 'u', id: 'u' } } }
+
+      it('reveals the verifiedAiBirthcert standard set for the Verified AI Birthcert', async () => {
+        const { deps } = makeDeps()
+        const createVerificationLink = vi.fn().mockResolvedValue(link)
+
+        await createTools({ ...onMainnet(deps, { templateId: MAINNET_VERIFIED, vc: mainnetVerifiedVc }), createVerificationLink }).create_verification_qr({})
+
+        expect(createVerificationLink.mock.calls[0][0].revealAttribute).toEqual([
+          'verifiedAiBirthcert.agentName',
+          'verifiedAiBirthcert.evidenceProvider',
+          'verifiedAiBirthcert.ownerVerified',
+        ])
+      })
+
+      it('reveals only the agent username for the Basic AI Birthcert', async () => {
+        const { deps } = makeDeps()
+        const createVerificationLink = vi.fn().mockResolvedValue(link)
+
+        await createTools({ ...onMainnet(deps, { templateId: BASIC_MAINNET, vc: mainnetBasicVc }), createVerificationLink }).create_verification_qr({})
+
+        expect(createVerificationLink.mock.calls[0][0].revealAttribute).toEqual(['aiBirthcert.agentUsername'])
+      })
     })
   })
 
@@ -1358,7 +1413,7 @@ describe('create_verification_qr', () => {
     // Review R1-M1, through the tool, with the orchestrator's real text rather than a mocked result.
     describe('with the real result text, when the QR is missing or only an image', () => {
       // The real orchestrator checks that the credential has what it is asked to reveal.
-      const realVc = { id: 'verified-vc', credentialSubject: { verifiedAiBirthcert: { agentName: 'a', evidenceProvider: 'p', ownerVerified: 'true' } } }
+      const realVc = { id: 'verified-vc', credentialSubject: { verifiedAgentCert: { agentName: 'a', evidenceProvider: 'p', ownerVerified: 'true' } } }
       const realLink = (renderQr: () => Promise<Buffer>, saveQr?: () => Promise<string>) => (input: Parameters<typeof realCreateVerificationLink>[0]) =>
         realCreateVerificationLink(input, {
           mbi: {

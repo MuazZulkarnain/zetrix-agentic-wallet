@@ -15,8 +15,8 @@ import { createTools } from '../mcp-tools'
 import type { CachedVc, VcCacheStore } from '../clients/vc-cache'
 
 const JMYR = 'ZTX3WeinXtt28YMyr4vUZ14ddTgEMGeuc1e6b'
-const VERIFIED_ID = 'did:zid:9641ee92552e9bcec672f300b071ff86d340ac78c83c225e95971cab8108fb80'
-const BASIC_TESTNET = 'did:zid:3c0fb79adff08e14e06dcd6e3243205010dd65f533434a3d96c55575d1d3d959'
+const VERIFIED_ID = 'did:zid:6275ce616055a44632c86aeea9176232fb24f9a6c6d4fe0cf7c3f5de97ad2da4'
+const BASIC_TESTNET = 'did:zid:3156551c0f6c2eefe1980d8c4bc350650b928640ae767450cfaf45e774bc63aa'
 const NOW = new Date('2026-10-08T00:00:00.000Z')
 
 const balances = (byToken: Record<string, string>) =>

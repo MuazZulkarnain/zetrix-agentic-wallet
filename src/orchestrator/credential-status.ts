@@ -1,9 +1,9 @@
 /**
  * Has the issuer revoked a credential the wallet is about to present? (Gap G8.)
  *
- * This only ever WARNS. A check that fails, times out or finds nothing never stops a presentation: the answer is `unknown` and
- * the caller says so. A credential MBI reports as revoked is reported as revoked and still presented, because the decision
- * not to block was the owner's; the warning tells the agent to say so to the user.
+ * A check that fails, times out or finds nothing never stops a presentation: the answer is `unknown` and the caller says so.
+ * A credential MBI reports as revoked is refused by prove_identity (CREDENTIAL_REVOKED), which asks before presenting; the
+ * other callers (wallet_status, subscribe_and_issue) only report it.
  *
  * The check is one signed call to MBI per credential, so it is cached briefly: an "active" answer for a few minutes, a
  * "revoked" answer for much longer (revocation is final), and an `unknown` never, so a transient failure is retried next time.

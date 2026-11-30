@@ -208,7 +208,7 @@ describe('MbiVpAdapter (x401 VcProofProvider over MBI /vp/ext/*)', () => {
           id: 'did:zid:71a84e43',
           agentIdentityCredential: {
             agentDid: 'did:zid:ba4f1fcf',
-            agentName: 'izzatur',
+            agentName: 'jdoe',
             purpose: 'for test',
             controllerName: 'jaksss',
           },

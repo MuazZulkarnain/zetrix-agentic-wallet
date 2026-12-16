@@ -152,6 +152,7 @@ import {
 import { transferToken, type TransferDeps, type TransferOpts } from './orchestrator/transfer.js'
 import { describeAttributes, type VerificationLinkInput, type VerificationLinkResult } from './orchestrator/verification-qr.js'
 import { defaultRevealFor, type VerifiableCredentialKind } from './default-reveal.js'
+import { legacyIssuanceRefusal, legacyTemplateIdsFor } from './agent-cert-templates.js'
 import { revealablePaths, unresolvedRevealPaths } from './clients/mbi-vp-adapter.js'
 
 /** The most credentials wallet_status asks MBI about in one call; a longer client-supplied list is not checked past this. */
@@ -472,7 +473,13 @@ export function createTools(deps: ToolDeps) {
       }
       // No cache configured: nothing is held, so only an explicitly passed credential can be presented.
       const cache = deps.cache ?? { get: async () => null, set: async () => {}, list: async () => [] }
-      const { vc } = await selectPresentableCredential({ cache, verifiedTemplateId: verifiedTemplateId ?? '', explicitVc: input.vc })
+      // A Verified AI Birthcert issued on mainnet before Agent Cert is still presentable, found after the current template.
+      const { vc } = await selectPresentableCredential({
+        cache,
+        verifiedTemplateId: verifiedTemplateId ?? '',
+        explicitVc: input.vc,
+        alsoTemplateIds: legacyTemplateIdsFor('verified', deps.config.network),
+      })
 
       // 3. The AVG must be the one on the service's registry card. The definition is read from the AVG the request named
       //    (a harmless GET: it carries the service's did:zid, which the header does not), the service is looked up in the registry
@@ -593,12 +600,16 @@ export function createTools(deps: ToolDeps) {
       const wantsDefault = (input.revealAttribute === undefined || input.revealAttribute.length === 0) && input.revealAll !== true
       const verifiedId = deps.config.aiBirthcertVerifiedTemplateId
       const basicId = resolveTemplateAlias('ai birthcert', deps.config.network)
+      const verifiedIds = [...(verifiedId ? [verifiedId] : []), ...legacyTemplateIdsFor('verified', deps.config.network)]
+      const basicIds = [...(basicId ? [basicId] : []), ...legacyTemplateIdsFor('basic', deps.config.network)]
       if (vc === undefined) {
         // Only the two credentials this wallet supports for human verification, in this order of preference. Any
         // other credential held (an older kind, say) is never picked for the caller; naming it means passing it.
         const held = await loadValidCachedCredentials(deps.cache)
-        const verified = verifiedId ? held.find((entry) => entry.templateId === verifiedId) : undefined
-        const basic = basicId ? held.find((entry) => entry.templateId === basicId) : undefined
+        // The current template first, then the legacy AI Birthcert one it replaced (mainnet), which stays presentable.
+        const firstHeld = (ids: string[]) => ids.map((id) => held.find((entry) => entry.templateId === id)).find((entry) => entry !== undefined)
+        const verified = firstHeld(verifiedIds)
+        const basic = firstHeld(basicIds)
         const chosen = wanted === 'basic' ? basic : wanted === 'verified' ? verified : (verified ?? basic)
         if (!chosen && wanted === 'basic') {
           return {
@@ -636,8 +647,8 @@ export function createTools(deps: ToolDeps) {
         const id = (vc as { id?: unknown }).id
         const match = typeof id === 'string' ? (await loadValidCachedCredentials(deps.cache)).find((e) => (e.vc as { id?: unknown } | null)?.id === id) : undefined
         savedPassImages = match?.vcPassImagePaths
-        if (match && verifiedId && match.templateId === verifiedId) kind = 'verified'
-        else if (match && basicId && match.templateId === basicId) kind = 'basic'
+        if (match && verifiedIds.includes(match.templateId)) kind = 'verified'
+        else if (match && basicIds.includes(match.templateId)) kind = 'basic'
       }
       // The holder check and the reveal check below both read the credential's fields, and a value that is not an
       // object (a JSON string is a common slip for a model) would skip them. Refuse it rather than let it through.
@@ -658,7 +669,8 @@ export function createTools(deps: ToolDeps) {
       if (wantsDefault && kind) {
         // Only the standard attributes the credential actually has; with its attributes out of view (nothing to
         // check against) the set goes on unfiltered and the orchestrator decides.
-        const standard = defaultRevealFor(kind, deps.config.network)
+        // The set of the credential's own claim root: a legacy AI Birthcert keeps its legacy set.
+        const standard = defaultRevealFor(kind, vc)
         const available = revealablePaths(vc)
         const chosenPaths = available.length === 0 ? standard : standard.filter((path) => available.includes(path))
         if (chosenPaths.length === 0) {
@@ -751,6 +763,10 @@ export function createTools(deps: ToolDeps) {
             'request_ai_birthcert_verification for it. For the self-declared Basic AI Birthcert, use the name "AI Birthcert".',
         }
       }
+      // A legacy AI Birthcert template (Agent Cert replaces it) is refused before anything is derived, priced, signed,
+      // paid or sent.
+      const retired = legacyIssuanceRefusal(templateId, deps.config.network)
+      if (retired) return { issued: false, reason: retired, nextStep: 'follow_message' } satisfies SubscribeResult
       const attributes = deriveTemplateAttributes(templateId, deps.config.network, input.attributes ?? {})
       const errors = validateTemplateAttributes(templateId, deps.config.network, attributes)
       if (errors.length > 0) {
@@ -902,6 +918,11 @@ export function createTools(deps: ToolDeps) {
           policyGoverns: deps.policyGoverns,
           ...(deps.findHeldCredential ? { findHeld: deps.findHeldCredential } : {}),
           ...(deps.verifyAiBirthcert?.findUnusedPayment ? { findUnusedPayment: deps.verifyAiBirthcert.findUnusedPayment } : {}),
+          // A legacy AI Birthcert template: the refusal, not a quote (and nothing asked of MBI).
+          issuanceRefusal: (credential) =>
+            credential === VERIFIED_AI_BIRTHCERT
+              ? undefined
+              : legacyIssuanceRefusal(resolveTemplateAlias(credential, deps.config.network) ?? credential, deps.config.network),
         },
         input,
       )

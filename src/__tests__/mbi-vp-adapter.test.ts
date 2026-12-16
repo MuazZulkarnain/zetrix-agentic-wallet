@@ -349,10 +349,11 @@ describe('unresolvedRevealPaths', () => {
     expect(unresolvedRevealPaths(['anything'], vc)).toBeNull()
   })
 
-  it('cannot judge a credentialSubject with a dotted key, where a path could mean two things', () => {
+  it('cannot judge a credentialSubject where a dotted key makes one path mean two things', () => {
     // {"a.b": 1, a: {b: {c: 1}}}: the path "a.b" is the literal key and also the parent of a.b.c
     expect(unresolvedRevealPaths(['a.b'], { credentialSubject: { 'a.b': 1, a: { b: { c: 1 } } } })).toBeNull()
-    expect(unresolvedRevealPaths(['x'], { credentialSubject: { x: 1, nested: { 'y.z': 2 } } })).toBeNull()
+    // A dotted key alone is not ambiguous.
+    expect(unresolvedRevealPaths(['x', 'nested.y.z'], { credentialSubject: { x: 1, nested: { 'y.z': 2 } } })).toEqual([])
   })
 
   it('counts an array as one attribute, so it can be named whole but not by index', () => {

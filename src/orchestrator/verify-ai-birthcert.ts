@@ -11,6 +11,7 @@
  */
 
 import type { NextStep } from './next-step.js'
+import { legacyTemplateIdsFor } from '../agent-cert-templates.js'
 import { createHash } from 'node:crypto'
 import { canonicalizeJson } from '../canonical-json.js'
 import { withSessionExpiry, sessionExpiryFields, type SessionExpiryFields } from './session-expiry.js'
@@ -45,7 +46,7 @@ import type { PayRequirement } from '../clients/mbi-client.js'
 import type { SsivcSessionStore, StoredSsivcSession } from '../clients/ssivc-session-store.js'
 import type { DownloadQuarantineStore } from '../clients/ssivc-download-quarantine-store.js'
 import type { MbiClient, MbiVcEntry } from '../clients/mbi-client.js'
-import { type VcCacheStore, extractValidUntil, isVcValid } from '../clients/vc-cache.js'
+import { type CachedVc, type VcCacheStore, extractValidUntil, isVcValid } from '../clients/vc-cache.js'
 import { extractVcPassBase64, writeVcPassImages } from '../clients/vc-pass-image.js'
 import { PaymentReadinessError, type PaymentShortfall } from '../payment-readiness.js'
 import { PaymentCapError, type PaymentCapDetail } from '../payment-guard.js'
@@ -86,6 +87,11 @@ export interface VerifyAiBirthcertDeps {
    * in practice, kept optional here only so a test can exercise the `cacheError` fallback.
    */
   verifiedTemplateId?: string
+  /**
+   * The network (e.g. `zetrix:mainnet`). A Verified credential held under the legacy mainnet AI Birthcert template counts as
+   * held there too, so a renewal finds it. Unset: only `verifiedTemplateId` is looked under.
+   */
+  network?: string
   /** Local cache of issued VCs — same store `subscribe_and_issue` writes to, under a different templateId. */
   cache?: VcCacheStore
   /**
@@ -1728,13 +1734,31 @@ async function readSsivcQuote(deps: VerifyAiBirthcertDeps, replacing: boolean): 
  * Whether the local cache holds a Verified AI Birthcert for this holder, valid or expired. Cheap and without network, for a
  * dry run only; a lookup that fails counts as nothing held, so the quote is a fresh issuance's (a real payment re-quotes).
  */
-async function holdsVerifiedVc(deps: Pick<VerifyAiBirthcertDeps, 'cache' | 'verifiedTemplateId'>): Promise<boolean> {
-  if (!deps.cache || !deps.verifiedTemplateId) return false
+async function holdsVerifiedVc(deps: Pick<VerifyAiBirthcertDeps, 'cache' | 'verifiedTemplateId' | 'network' | 'now'>): Promise<boolean> {
   try {
-    return !!(await deps.cache.get(deps.verifiedTemplateId))?.vcId
+    return !!(await findHeldVerifiedVc(deps))?.vcId
   } catch {
     return false
   }
+}
+
+/**
+ * The held Verified credential: under the configured Verified template first, then under the legacy AI Birthcert template(s)
+ * it replaced on this network, whose credentials stay accepted. A valid one wins over an expired one; null when none is held.
+ */
+async function findHeldVerifiedVc(
+  deps: Pick<VerifyAiBirthcertDeps, 'cache' | 'verifiedTemplateId' | 'network' | 'now'>,
+): Promise<CachedVc | null> {
+  if (!deps.cache || !deps.verifiedTemplateId) return null
+  const candidates = [deps.verifiedTemplateId, ...(deps.network ? legacyTemplateIdsFor('verified', deps.network) : [])]
+  let expired: CachedVc | null = null
+  for (const id of candidates) {
+    const found = await deps.cache.get(id)
+    if (!found?.vcId) continue
+    if (isVcValid(found, deps.now())) return found
+    expired ??= found
+  }
+  return expired
 }
 
 /**
@@ -2118,13 +2142,24 @@ function existingVcBlocked(note: ExistingVerifiedVcNote, expired: boolean): Exis
 async function checkExistingVerifiedVc(
   deps: Pick<
     VerifyAiBirthcertDeps,
-    'cache' | 'verifiedTemplateId' | 'now' | 'sessionStore' | 'ssivc' | 'mbi' | 'messageSigner' | 'address' | 'holderDid' | 'quarantine' | 'passImagesDir'
+    | 'cache'
+    | 'verifiedTemplateId'
+    | 'network'
+    | 'now'
+    | 'sessionStore'
+    | 'ssivc'
+    | 'mbi'
+    | 'messageSigner'
+    | 'address'
+    | 'holderDid'
+    | 'quarantine'
+    | 'passImagesDir'
   >,
   input: RequestAiBirthcertVerificationInput,
 ): Promise<ExistingVcCheck> {
   if (!deps.cache || !deps.verifiedTemplateId) return { kind: 'none' }
 
-  const cached = await deps.cache.get(deps.verifiedTemplateId)
+  const cached = await findHeldVerifiedVc(deps)
   // The ONLY safe fallback for a session-store/status-lookup failure is a
   // cache entry that is ALREADY valid and unexpired — that answer (block, or proceed on an exact
   // confirm) is correct regardless of what the session store might have said. An empty or EXPIRED

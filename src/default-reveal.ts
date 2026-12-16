@@ -6,36 +6,21 @@
  * credential has a fixed minimal set: enough to show who the agent is and that it was checked, and nothing about
  * the owner as a person. Anything beyond it has to be asked for by name, or with revealAll.
  *
- * Testnet issues the Agent Cert templates (claims under `verifiedAgentCert` / `basicAgentCert`); mainnet still issues
- * the AI Birthcert templates (`verifiedAiBirthcert` / `aiBirthcert`) until its Agent Cert templates are published.
+ * The sets are in the template table (agent-cert-templates.ts). The set follows the credential's own claim root, not the
+ * network: an Agent Cert gets the Agent Cert claims under whichever root its template gave it, and a credential issued under a
+ * legacy AI Birthcert template gets the legacy claims.
  */
+import { AGENT_CERT_TEMPLATES, claimsUnder, defaultRevealPaths, type AgentCertKind } from './agent-cert-templates.js'
 
 /** The credentials create_verification_qr presents for human verification. */
-export type VerifiableCredentialKind = 'verified' | 'basic'
+export type VerifiableCredentialKind = AgentCertKind
 
-/** Verified: the agent's name, who vouched for the owner, and that the owner was verified. Testnet (Verified Agent Cert). */
-export const VERIFIED_DEFAULT_REVEAL: readonly string[] = [
-  'verifiedAgentCert.agentName',
-  'verifiedAgentCert.evidenceProvider',
-  'verifiedAgentCert.ownerVerified',
-]
-
-/** Basic: the agent's name, its only mandatory claim. Testnet (Basic Agent Cert). */
-export const BASIC_DEFAULT_REVEAL: readonly string[] = ['basicAgentCert.agentName']
-
-/** Mainnet (Verified AI Birthcert): the same three claims under the old root. */
-export const MAINNET_VERIFIED_DEFAULT_REVEAL: readonly string[] = [
-  'verifiedAiBirthcert.agentName',
-  'verifiedAiBirthcert.evidenceProvider',
-  'verifiedAiBirthcert.ownerVerified',
-]
-
-/** Mainnet (AI Birthcert): the registered agent username, the only attribute that means anything (its id is derived from it). */
-export const MAINNET_BASIC_DEFAULT_REVEAL: readonly string[] = ['aiBirthcert.agentUsername']
-
-/** A copy of the standard set for `kind` on `network`, so a caller cannot change it. */
-export function defaultRevealFor(kind: VerifiableCredentialKind, network: string): string[] {
-  const testnet = network.includes('testnet')
-  if (kind === 'verified') return [...(testnet ? VERIFIED_DEFAULT_REVEAL : MAINNET_VERIFIED_DEFAULT_REVEAL)]
-  return [...(testnet ? BASIC_DEFAULT_REVEAL : MAINNET_BASIC_DEFAULT_REVEAL)]
+/**
+ * The standard set for `kind` as full claim paths: that of the template whose root `vc` carries. Without a recognised root (no
+ * `vc`, or its claims are out of view) it is the first template of the kind, and the caller's own checks decide what happens.
+ */
+export function defaultRevealFor(kind: VerifiableCredentialKind, vc?: unknown): string[] {
+  const templates = AGENT_CERT_TEMPLATES.filter((t) => t.kind === kind)
+  const template = templates.find((t) => claimsUnder(t, vc) !== undefined) ?? templates[0]
+  return defaultRevealPaths(template)
 }

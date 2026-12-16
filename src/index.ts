@@ -183,7 +183,7 @@ export function buildToolList() {
         "In that reply give the QR code, the link, how long it is good for and what the result's `revealed` list says it reveals, and nothing beyond it: do not call wallet_status first to add more, and do not put the owner's name or ID number, the wallet address or the holder DID in the reply unless the `revealed` list includes it or the user asks for it, because a chat message is not private. " +
         'With no vc and no credential, it presents the Verified AI Birthcert if it holds one, otherwise the Basic AI Birthcert, and if it holds neither it returns created: false and says to create one first. ' +
         'Pass credential: "basic" to present the Basic AI Birthcert even when a Verified one is held, or credential: "verified" to require the Verified one; if the wallet does not hold the kind you name you get created: false and nothing is presented in its place. ' +
-        'By default it reveals only a standard minimal set (for the Verified credential: agentName, evidenceProvider and ownerVerified; for the Basic one: agentName (agentUsername on mainnet, which still issues the AI Birthcert)); pass revealAttribute to reveal other specific attributes the user asks for, and revealAll: true only when the user explicitly asks to reveal everything. ' +
+        'By default it reveals only a standard minimal set (for the Verified credential: agentName, evidenceProvider and ownerVerified; for the Basic one: agentName, or agentUsername for a legacy AI Birthcert still held on mainnet); pass revealAttribute to reveal other specific attributes the user asks for, and revealAll: true only when the user explicitly asks to reveal everything. ' +
         'A Basic AI Birthcert does not mean the owner was verified, so say so if that is what was presented. ' +
         'If the wallet holds only a Basic AI Birthcert and the user asked for proof that the agent is verified, say that the credential is Basic and does not prove the owner was verified, offer to get a Verified one, and make a link only if the user asks to see the Basic one. ' +
         'The wallet presents the credential to MBI and returns the link, the QR code (as an image and as a PNG file at qrCodePath) and the time the link stops working (5 minutes by default); the link holds only a reference id, and that reference id grants access to the revealed attributes until it expires. ' +
@@ -2269,6 +2269,8 @@ async function main(): Promise<void> {
           sessionStore: ssivcSessionStore,
           cache: vcCache,
           quarantine: downloadQuarantine,
+          // A Verified credential held under the legacy mainnet AI Birthcert template counts as held.
+          network: config.network,
           // gasPreference, maxSettlementAttempts, settlementWaitBudgetMs and verifiedTemplateId —
           // see buildSettlementWiring.
           ...buildSettlementWiring(config),

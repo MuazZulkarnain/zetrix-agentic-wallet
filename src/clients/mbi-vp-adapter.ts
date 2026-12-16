@@ -76,16 +76,6 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
-/** True iff walking `segments` from `obj` lands on an existing property at every step. */
-function pathExists(obj: unknown, segments: string[]): boolean {
-  let cur: unknown = obj
-  for (const seg of segments) {
-    if (!isRecord(cur) || !(seg in cur)) return false
-    cur = cur[seg]
-  }
-  return true
-}
-
 /** Depth-first search for the first property named `key`; returns its path from `obj`, or null. */
 function findLeafPath(obj: unknown, key: string): string[] | null {
   if (!isRecord(obj)) return null
@@ -97,13 +87,24 @@ function findLeafPath(obj: unknown, key: string): string[] | null {
   return null
 }
 
-/** The dotted path `segments` names in `subject`: itself when it is there, else the first property named by its last segment, else itself unchanged. */
+/**
+ * The dotted path of every node (parent or leaf) under `obj`. A key with dots in it, such as the claim root
+ * `verifiedAgentCert1.0.0`, is one step. A path listed twice is ambiguous: it names two different nodes.
+ */
+function nodePaths(obj: unknown, prefix = ''): string[] {
+  if (!isRecord(obj)) return []
+  return Object.entries(obj).flatMap(([k, v]) => [prefix + k, ...nodePaths(v, `${prefix}${k}.`)])
+}
+
+/**
+ * The dotted path `segments` names in `subject`: itself when it is there, else the first property named by its last segment, else
+ * itself unchanged. "There" is judged on the joined path, so a root with dots in it is found whether it came as one segment or
+ * was split at its dots.
+ */
 function resolveSegments(subject: Record<string, unknown> | undefined, segments: string[]): string {
-  if (subject && !pathExists(subject, segments)) {
-    const found = findLeafPath(subject, segments[segments.length - 1])
-    if (found) return found.join('.')
-  }
-  return segments.join('.')
+  const path = segments.join('.')
+  if (!subject || nodePaths(subject).includes(path)) return path
+  return findLeafPath(subject, segments[segments.length - 1])?.join('.') ?? path
 }
 
 /**
@@ -202,10 +203,10 @@ export function revealablePaths(vc?: unknown): string[] {
   return flattenLeafPaths(subject).filter((path) => path !== 'id')
 }
 
-/** True when any key, at any depth, contains a dot — so a dotted path could name either a literal key or a nesting. */
-function hasDottedKey(obj: unknown): boolean {
-  if (!isRecord(obj)) return false
-  return Object.entries(obj).some(([k, v]) => k.includes('.') || hasDottedKey(v))
+/** True when one dotted path names two nodes of `obj`, which takes a key with a dot in it: `{"a.b": 1, a: {b: 2}}`. */
+function hasAmbiguousPath(obj: unknown): boolean {
+  const paths = nodePaths(obj)
+  return new Set(paths).size !== paths.length
 }
 
 /**
@@ -214,7 +215,7 @@ function hasDottedKey(obj: unknown): boolean {
  *
  * Returns `null` — "cannot tell", which is a different answer from `[]` ("all fine") — when the credential
  * cannot be judged: no plain-object `credentialSubject` (absent, an array, or the credential passed as a string
- * or null), or an attribute name containing a dot, where a path could mean two things. A caller that read
+ * or null), or attribute names with dots in them that make one path mean two things. A caller that read
  * `null` as fine would let a parent path through.
  *
  * What counts as one attribute: a leaf of the plain-object tree. An array is one attribute, named whole (there
@@ -223,7 +224,7 @@ function hasDottedKey(obj: unknown): boolean {
  */
 export function unresolvedRevealPaths(paths: string[], vc?: unknown): string[] | null {
   const subject = isRecord(vc) && isRecord(vc.credentialSubject) ? vc.credentialSubject : undefined
-  if (!subject || hasDottedKey(subject)) return null
+  if (!subject || hasAmbiguousPath(subject)) return null
   const leaves = new Set(flattenLeafPaths(subject))
   return paths.filter((path) => !leaves.has(path))
 }

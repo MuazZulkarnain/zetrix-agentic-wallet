@@ -7,15 +7,14 @@
  * (see resolveTemplateAlias below) — resolution is purely additive.
  */
 
-import { isValidCountry } from './iso3166.js'
+import { MAINNET_AGENT_CERT_BASIC_TEMPLATE_ID, TESTNET_AGENT_CERT_BASIC_TEMPLATE_ID } from './agent-cert-templates.js'
 
 export interface TemplateAliasEntry {
   /** Normalized (lowercased, non-alphanumeric stripped) substrings to look for in the caller's input; any one matches. */
   match: string[]
   /**
-   * The one network this entry serves. The Basic credential is a different template, with a different schema, on each
-   * network until mainnet gets the Agent Cert templates, so each network has its own entry (and its own derivations
-   * and validators).
+   * The one network this entry serves. The Basic credential is a different template on each network, so each network
+   * has its own entry (and its own derivations, validators and pass design).
    */
   network: 'testnet' | 'mainnet'
   templateId: string
@@ -41,22 +40,6 @@ export interface TemplateAliasEntry {
   passDesignId?: string
 }
 
-function validateDob(value: unknown): string | undefined {
-  if (typeof value !== 'string') return 'dob must be a string in YYYY-MM-DD format'
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return `dob must match the format YYYY-MM-DD, got "${value}"`
-  const [year, month, day] = value.split('-').map(Number)
-  const date = new Date(Date.UTC(year, month - 1, day))
-  const isRealCalendarDate = date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
-  if (!isRealCalendarDate) return `dob is not a valid calendar date: "${value}"`
-  return undefined
-}
-
-function validateCountryOfOrigin(value: unknown): string | undefined {
-  if (typeof value !== 'string' || !value.trim()) return 'countryOfOrigin must be a non-empty string'
-  if (!isValidCountry(value)) return `countryOfOrigin must be an ISO 3166 country code or name, got "${value}"`
-  return undefined
-}
-
 /** Words that name the agent credential: the Agent Cert, or the AI Birthcert it replaced. Normalized. */
 const CREDENTIAL_WORDS = ['agentcert', 'birthcert']
 
@@ -66,17 +49,16 @@ const TEMPLATE_ALIASES: TemplateAliasEntry[] = [
     // derive, no dob or countryOfOrigin to check.
     match: CREDENTIAL_WORDS,
     network: 'testnet',
-    templateId: 'did:zid:3156551c0f6c2eefe1980d8c4bc350650b928640ae767450cfaf45e774bc63aa',
+    templateId: TESTNET_AGENT_CERT_BASIC_TEMPLATE_ID,
     passDesignId: 'did:zid:7e13e2179f1d337f4d09aa3d680a45bba077f7304fa28c163a0026098309dbdd',
   },
   {
-    // AI Birthcert 2.0.0 (mainnet), until mainnet gets the Agent Cert templates.
+    // Basic Agent Cert 1.0.0 (mainnet), the same schema as testnet's (see agent-cert-templates.ts). The AI Birthcert
+    // 2.0.0 it replaces (did:zid:19091d19…) is no longer issued; held copies stay accepted.
     match: CREDENTIAL_WORDS,
     network: 'mainnet',
-    templateId: 'did:zid:19091d19049abb8869b4b8e2f4a887bd1d1d86e5f5ebd0c8297000255f67765b',
-    deriveAttributes: { id: 'agentUsername' },
-    validateAttributes: { dob: validateDob, countryOfOrigin: validateCountryOfOrigin },
-    passDesignId: 'did:zid:717f726afd240e13bcdf2b450b13881e62ad357725f599457faf267192d0c228',
+    templateId: MAINNET_AGENT_CERT_BASIC_TEMPLATE_ID,
+    passDesignId: 'did:zid:ff04c93a9906059ade4dfb95e724a1a47cdf43cf55bd3bfb121376958ab604c2',
   },
 ]
 

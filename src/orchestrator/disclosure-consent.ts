@@ -13,23 +13,18 @@
  * the type beside it, and a credential with no ID type is refused rather than presented with the number alone. The owner is asked
  * about the two as one item. create_verification_qr applies the same rule to the attributes it is asked to reveal.
  *
- * The mainnet Verified AI Birthcert carries no ID type yet, so on mainnet a request for the ID number is refused for now.
+ * A legacy Verified AI Birthcert (issued on mainnet before Agent Cert) carries no ID type, so a request for its ID number is refused.
  */
 import { createHash } from 'node:crypto'
 import { dcqlToRevealAttributes, flattenLeafPaths, orderRevealPaths, resolveRevealPath } from '../clients/mbi-vp-adapter.js'
-import { BASIC_DEFAULT_REVEAL, MAINNET_BASIC_DEFAULT_REVEAL, MAINNET_VERIFIED_DEFAULT_REVEAL, VERIFIED_DEFAULT_REVEAL } from '../default-reveal.js'
+import { AGENT_CERT_TEMPLATES, defaultRevealPaths } from '../agent-cert-templates.js'
 import { ProveRefusal } from './prove-refusal.js'
 
-/** The default claims, shared without asking, on either network, for the Verified and the Basic credential. */
-const SHARED_WITHOUT_ASKING: ReadonlySet<string> = new Set([
-  ...VERIFIED_DEFAULT_REVEAL,
-  ...MAINNET_VERIFIED_DEFAULT_REVEAL,
-  ...BASIC_DEFAULT_REVEAL,
-  ...MAINNET_BASIC_DEFAULT_REVEAL,
-])
+/** The default claims, shared without asking, for the Verified and the Basic credential, Agent Cert or legacy AI Birthcert. */
+const SHARED_WITHOUT_ASKING: ReadonlySet<string> = new Set(AGENT_CERT_TEMPLATES.flatMap(defaultRevealPaths))
 
 /**
- * How each claim is named to the owner: every claim of the Verified Agent Cert (testnet) and of the Verified AI Birthcert (mainnet).
+ * How each claim is named to the owner: every claim of the Verified Agent Cert and of the legacy Verified AI Birthcert (mainnet).
  * A claim not listed is shown by its own name, so it is never hidden.
  */
 const CLAIM_WORDS: Record<string, string> = {
@@ -44,12 +39,14 @@ const CLAIM_WORDS: Record<string, string> = {
   ownerIdType: 'the type of your ID',
   ownerPhoneNumber: 'your phone number',
   dob: 'your date of birth',
+  dateOfBirth: 'your date of birth',
   countryOfOrigin: 'your country of origin',
   ownerReference: "your agent's wallet ID",
   evidenceProvider: 'who verified your identity',
   evidenceMethod: 'how your identity was checked',
   evidenceAssuranceLevel: 'the assurance level of your identity check',
   evidenceDate: 'the date your identity was checked',
+  evidenceVerificationDate: 'the date your identity was checked',
   evidenceReference: 'the reference number of your identity check',
   additionalDetails: 'the additional details on your credential',
 }
@@ -83,13 +80,13 @@ const leavesOf = (vc: unknown): string[] => flattenLeafPaths(isRecord(vc) ? vc.c
 const coveredBy = (named: readonly string[], leaves: readonly string[]): string[] =>
   named.length === 0 ? [...leaves] : leaves.filter((leaf) => named.some((path) => leaf === path || leaf.startsWith(`${path}.`)))
 
-/** Why an ID number without its type was refused, in words that fit the network: mainnet cannot issue a credential with the type yet. */
+/** Why an ID number without its type was refused, in words that fit the network: on mainnet the credential is likely a legacy AI Birthcert. */
 function ownerIdTypeMissing(network: string | undefined): ProveRefusal {
   const lead =
     "The owner's ID number was asked for, but this credential holds no ID type (ownerIdType), and the ID number is never shared without its type. " +
     'Nothing was presented. Tell the service OWNER_ID_TYPE_MISSING; '
   const tail = network?.includes('mainnet')
-    ? 'the Verified AI Birthcert issued on mainnet carries no ID type yet, so the ID number is not shared on mainnet for now. Ask again without the ID number.'
+    ? 'a Verified AI Birthcert issued on mainnet before Agent Cert carries no ID type, so its ID number is not shared. Ask again without the ID number.'
     : 'the owner needs a Verified Agent Cert issued with the ID type.'
   return new ProveRefusal('OWNER_ID_TYPE_MISSING', lead + tail)
 }

@@ -11,16 +11,20 @@
  * is not in the cache yet. The paid request_ai_birthcert_verification call has the heavier guard for that case, which also
  * consults the session store; this is the cheap check that lets the free preflight say "you already have one" before the
  * agent has asked the user for anything.
+ *
+ * On mainnet a credential issued under the legacy AI Birthcert templates (Basic or Verified), before Agent Cert replaced them,
+ * still counts as held: it is looked up after the current template, which wins when both are held.
  */
 
-import { isVcValid, type VcCacheStore } from './clients/vc-cache.js'
+import { isVcValid, type CachedVc, type VcCacheStore } from './clients/vc-cache.js'
+import { legacyTemplateIdsFor } from './agent-cert-templates.js'
 import { resolveTemplateAlias } from './template-aliases.js'
 import { VERIFIED_AI_BIRTHCERT, type HeldCredential } from './orchestrator/preflight.js'
 
 export interface HeldCredentialFinderDeps {
   cache: VcCacheStore
   network: string
-  /** The Verified AI Birthcert's own templateId; undefined where it is not confirmed (mainnet), so nothing can be said. */
+  /** The Verified credential's own templateId; undefined means nothing can be said. */
   verifiedTemplateId?: string
   now?: () => Date
 }
@@ -34,10 +38,27 @@ export function createHeldCredentialFinder(deps: HeldCredentialFinderDeps): (cre
     // Not a guess: with no template to look under, "nothing is held" would be a claim this cannot support.
     if (!templateId) return undefined
 
-    const entry = await deps.cache.get(templateId)
-    if (!entry) return undefined
-    const expired = !isVcValid(entry, deps.now?.() ?? new Date())
-    if (expired && !(isVerified && entry.vcId)) return undefined
+    // The current template first, then (for the Basic or Verified agent credential) the legacy ones it replaced.
+    const kind = isVerified ? 'verified' : templateId === basicTemplateId ? 'basic' : undefined
+    const candidates = [templateId, ...(kind ? legacyTemplateIdsFor(kind, deps.network) : [])]
+    const now = deps.now?.() ?? new Date()
+    let entry: CachedVc | undefined
+    let expiredEntry: CachedVc | undefined
+    for (const id of candidates) {
+      const found = await deps.cache.get(id)
+      if (!found) continue
+      if (isVcValid(found, now)) {
+        entry = found
+        break
+      }
+      expiredEntry ??= found
+    }
+    if (!entry) {
+      // an expired Verified one it can name is reported, because a new one replaces it.
+      if (!(isVerified && expiredEntry?.vcId)) return undefined
+      entry = expiredEntry
+    }
+    const expired = entry === expiredEntry
 
     const label = isVerified
       ? 'Verified AI Birthcert'

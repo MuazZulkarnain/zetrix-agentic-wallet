@@ -252,7 +252,7 @@ only thing that can authorise payments from your account. If you lose this machi
 account and anything in it are **gone permanently** — nobody can recover it, including us.
 
 ```bash
-npx agentic-wallet-mcp@1.0.1 export-credentials
+npx agentic-wallet-mcp@1.0.2 export-credentials
 ```
 
 Run it in your own terminal window. It prints your address, DID and password. Store them somewhere
@@ -274,8 +274,10 @@ Before you do:
 
 - **Back up your wallet** (above) if you have not already
 - **Review your spending limit** — the same number now means real money
-- **The Verified AI Birthcert works on mainnet** with no setting: the wallet uses the production issuing service, the MyID
-  verification link and the mainnet template.
+- **Mainnet issues the Agent Cert templates, Basic and Verified, like testnet.** The Verified one needs no setting: the
+  wallet uses the production issuing service, the MyID verification link and the mainnet template. An AI Birthcert issued on
+  mainnet before the change and already held by the wallet keeps working: it is still found, shown and presented, and can be
+  renewed as a Verified Agent Cert.
 - **Spending policies work on mainnet too**, with the same steps; the policy contracts and the write service are built in. The fee is
   real money, and a policy is enforced by the signing service, so check with your operator that it is switched on before you rely on it.
 - Note that mainnet uses a **different account** from your testnet one. The wallet keeps one saved account per network (`account.testnet.json` and `account.mainnet.json` in the state folder), so changing the network setting picks up the right one, and the first start on mainnet creates a new account there. An account saved by an older version (`account.json`) is placed on its network automatically and left in place

@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { buildQuery } from '../../scripts/dummy-avg-responses.mjs'
 import { dcqlToRevealAttributes } from '../clients/mbi-vp-adapter.js'
 import { createAvgPresentationClient } from '../clients/avg-presentation-client.js'
-import { MAINNET_VERIFIED_DEFAULT_REVEAL, VERIFIED_DEFAULT_REVEAL } from '../default-reveal.js'
+import { defaultRevealFor } from '../default-reveal.js'
 import { createTools } from '../mcp-tools.js'
 import { claimWords, consentIdFor, consentQuestion, disclosedClaims, personalClaims, revealSetFor } from '../orchestrator/disclosure-consent.js'
 import { fakeAvgFetch } from './helpers/fake-avg.js'
@@ -124,8 +124,8 @@ describe('plain words for every claim', () => {
 
 describe('the default set holds no personal claim', () => {
   it('is still the agent name, the evidence provider and the owner-verified flag, on both networks', () => {
-    expect(VERIFIED_DEFAULT_REVEAL).toEqual([path('agentName'), path('evidenceProvider'), path('ownerVerified')])
-    expect(MAINNET_VERIFIED_DEFAULT_REVEAL).toEqual(['verifiedAiBirthcert.agentName', 'verifiedAiBirthcert.evidenceProvider', 'verifiedAiBirthcert.ownerVerified'])
+    expect(defaultRevealFor('verified')).toEqual([path('agentName'), path('evidenceProvider'), path('ownerVerified')])
+    expect(defaultRevealFor('verified', { credentialSubject: { verifiedAiBirthcert: {} } })).toEqual(['verifiedAiBirthcert.agentName', 'verifiedAiBirthcert.evidenceProvider', 'verifiedAiBirthcert.ownerVerified'])
   })
 
   it.each([...EXTRA_OWNER_CLAIMS, ...MAINNET_ONLY_CLAIMS])('needs a yes for %s on either root', (claim) => {
@@ -245,12 +245,14 @@ describe('review round 1: the OWNER_ID_TYPE_MISSING wording follows the network'
     expect(e.message).toMatch(/Verified Agent Cert issued with the ID type/)
   })
 
-  it('on mainnet, says the ID number cannot be shared on mainnet for now, and does not send the owner after a Verified Agent Cert', () => {
+  // mainnet issues the Verified Agent Cert now; the credential with an ID number and no ID type is a legacy AI Birthcert.
+  it('on mainnet, names the legacy AI Birthcert as the credential without an ID type, and does not send the owner after a Verified Agent Cert', () => {
     const e = refusal(() => revealSetFor({ credentialQuery: { credentials: [{ id: TPL }] }, vc: mainnetVc(), network: 'zetrix:mainnet' }))
     expect(e.code).toBe('OWNER_ID_TYPE_MISSING')
-    expect(e.message).toMatch(/mainnet/)
-    expect(e.message).toMatch(/not shared on mainnet for now/)
+    expect(e.message).toMatch(/Verified AI Birthcert issued on mainnet before Agent Cert carries no ID type/)
+    expect(e.message).toMatch(/Ask again without the ID number/)
     expect(e.message).not.toMatch(/Verified Agent Cert/)
+    expect(e.message).not.toMatch(/for now/)
   })
 
   it('prove_identity passes the network through', async () => {
@@ -304,7 +306,7 @@ describe('review round 1: create_verification_qr never reveals the ID number wit
     const { tools, createVerificationLink } = qrTools('zetrix:mainnet')
     const out = (await tools.create_verification_qr({ vc: withoutIdType(), revealAttribute: [path('ownerId')] })) as { created: boolean; reason: string }
     expect(out.created).toBe(false)
-    expect(out.reason).toMatch(/not shared on mainnet for now/)
+    expect(out.reason).toMatch(/issued on mainnet before Agent Cert/)
     expect(createVerificationLink).not.toHaveBeenCalled()
   })
 

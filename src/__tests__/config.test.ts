@@ -1,10 +1,11 @@
+import { MAINNET_AGENT_CERT_VERIFIED_TEMPLATE_ID } from '../agent-cert-templates'
 import { describe, it, expect, vi } from 'vitest'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
   loadConfig,
   MAINNET_SSIVC_BASE_URL,
-  MAINNET_AI_BIRTHCERT_VERIFIED_TEMPLATE_ID,
+  LEGACY_MAINNET_VERIFIED_AI_BIRTHCERT_TEMPLATE_ID,
   derivePolicyRegistryAddress,
   derivePolicyTemplateAddress,
   derivePolicyWriteUrl,
@@ -268,12 +269,14 @@ describe('loadConfig', () => {
     ).toBe('ZTX3Custom')
   })
 
-  it('defaults the mainnet Verified AI Birthcert templateId to the one read from the mainnet registry, and honours an override', () => {
-    // Read from the mainnet template registry (ZTX3GqJM1U6ifMPonwD4fGvrgoTKJua7b2cKX) on 2026-10-22.
-    expect(MAINNET_AI_BIRTHCERT_VERIFIED_TEMPLATE_ID).toBe('did:zid:2d8f9476809fe20de103c43438f738a122ef53665e0b615b7414bdf1f1b19b52')
+  it('defaults the mainnet Verified templateId to Verified Agent Cert 1.0.0 (not the legacy AI Birthcert), and honours an override', () => {
+    // The legacy id, read from the mainnet template registry (ZTX3GqJM1U6ifMPonwD4fGvrgoTKJua7b2cKX) on 2026-10-22, is still
+    // exported (held credentials under it stay accepted) but is no longer what mainnet derives to.
+    expect(LEGACY_MAINNET_VERIFIED_AI_BIRTHCERT_TEMPLATE_ID).toBe('did:zid:2d8f9476809fe20de103c43438f738a122ef53665e0b615b7414bdf1f1b19b52')
     expect(loadConfig({ ...base, ZETRIX_NETWORK: 'zetrix:mainnet' } as NodeJS.ProcessEnv).aiBirthcertVerifiedTemplateId).toBe(
-      MAINNET_AI_BIRTHCERT_VERIFIED_TEMPLATE_ID,
+      MAINNET_AGENT_CERT_VERIFIED_TEMPLATE_ID,
     )
+    expect(MAINNET_AGENT_CERT_VERIFIED_TEMPLATE_ID).toBe('did:zid:9496ff2191057a607ff9a05612f46db64938d77784b391d882693bfe337a0857')
     expect(loadConfig(base).aiBirthcertVerifiedTemplateId).toBe('did:zid:6275ce616055a44632c86aeea9176232fb24f9a6c6d4fe0cf7c3f5de97ad2da4')
     expect(
       loadConfig({ ...base, ZETRIX_NETWORK: 'zetrix:mainnet', AI_BIRTHCERT_VERIFIED_TEMPLATE_ID: 'did:zid:custom' } as NodeJS.ProcessEnv)
@@ -352,7 +355,7 @@ describe('loadConfig', () => {
     const mainnet = { ...base, ZETRIX_NETWORK: 'zetrix:mainnet', SSIVC_BASE_URL: '   ', AI_BIRTHCERT_VERIFIED_TEMPLATE_ID: '   ' } as NodeJS.ProcessEnv
     const cfg = loadConfig(mainnet)
     expect(cfg.ssivcBaseUrl).toBe(MAINNET_SSIVC_BASE_URL)
-    expect(cfg.aiBirthcertVerifiedTemplateId).toBe(MAINNET_AI_BIRTHCERT_VERIFIED_TEMPLATE_ID)
+    expect(cfg.aiBirthcertVerifiedTemplateId).toBe(MAINNET_AGENT_CERT_VERIFIED_TEMPLATE_ID)
   })
 
   it('has everything the Verified flow needs on mainnet with no setting at all', () => {

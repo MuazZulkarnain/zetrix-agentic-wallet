@@ -169,8 +169,8 @@ function resolveReveal(input: VerificationLinkInput): { reveal: string[]; reveal
     // a parent cannot be told from a single attribute. Better to refuse than to report it as one attribute.
     return {
       reason:
-        'cannot check the named paths against this credential (it has no plain credentialSubject object, or an ' +
-        'attribute name contains a dot), so a path that would disclose a whole subtree could not be told from a single ' +
+        'cannot check the named paths against this credential (it has no plain credentialSubject object, or ' +
+        'one path names two of its attributes), so a path that would disclose a whole subtree could not be told from a single ' +
         'attribute. Pass the credential as an object, or use revealAll.',
     }
   }

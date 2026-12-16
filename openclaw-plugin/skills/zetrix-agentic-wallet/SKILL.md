@@ -42,7 +42,7 @@ Your host may present them slightly differently — match on the part after the 
 | `get_template_schema` | no | What attributes a credential template requires |
 | `query_contract` | no | Read-only contract or account state |
 | `prove_identity` | no | Answering an identity proof request with a held credential |
-| `create_verification_qr` | no | Giving a person a link and QR code that open the agent's credential in the MyID wallet, to verify the agent. It presents the Verified AI Birthcert if held, otherwise the Basic AI Birthcert, otherwise tells you to get one first. It reveals a standard minimal set by default (Verified: agentName, evidenceProvider, ownerVerified; Basic: agentUsername) — other attributes only if the user asks (`revealAttribute`), everything only if the user explicitly asks (`revealAll`); in a chat channel such as WhatsApp, attach the QR file at `qrCodePath`, never another image (the credential's pass design is not a QR code), and if you cannot attach an image, give the link and say so; if `vcPassImagePaths` is present, the credential's pass design can be sent too, as its own picture; a Basic credential does not mean the owner was verified; the link is built in on both networks (MyID's UAT link on testnet, its production link on mainnet), so there is no setting to ask the user for |
+| `create_verification_qr` | no | Giving a person a link and QR code that open the agent's credential in the MyID wallet, to verify the agent. It presents the Verified AI Birthcert if held, otherwise the Basic AI Birthcert, otherwise tells you to get one first. It reveals a standard minimal set by default (Verified: agentName, evidenceProvider, ownerVerified; Basic: agentName, or agentUsername for a legacy AI Birthcert) — other attributes only if the user asks (`revealAttribute`), everything only if the user explicitly asks (`revealAll`); in a chat channel such as WhatsApp, attach the QR file at `qrCodePath`, never another image (the credential's pass design is not a QR code), and if you cannot attach an image, give the link and say so; if `vcPassImagePaths` is present, the credential's pass design can be sent too, as its own picture; a Basic credential does not mean the owner was verified; the link is built in on both networks (MyID's UAT link on testnet, its production link on mainnet), so there is no setting to ask the user for |
 | `pay_and_fetch` | **yes** | Fetching a resource that returned HTTP 402. It pays that site's price within the per-call limit (1 JMYR by default, on both networks, with no running total), so the limit is what bounds it. Say the price and get the user's yes first |
 | `subscribe_and_issue` | **yes** | Buying and receiving a verifiable credential |
 | `create_holder_account` | no | Creating an additional holder account (rarely needed) |
@@ -96,6 +96,8 @@ If `ready` is false, `blockers` lists **every** reason at once. Give the user al
 fixing one at a time is exactly the trap this replaces.
 
 ## Which AI Birthcert (Basic or Verified)
+
+Both networks issue the AI Birthcert under the Agent Cert templates. An older AI Birthcert the wallet already holds on mainnet is still found, shown and presented; a new one is not issued under an old template id (that stops with `AI_BIRTHCERT_RETIRED` before anything is paid).
 
 A request for an AI Birthcert that does not say which kind ("get me an AI birth VC", "an AI Birthcert") is **not** a request for either one. Do not pick. The wallet does not read the request: you choose by the tool and credential you name first, so you must ask.
 
@@ -465,5 +467,5 @@ the user's behalf.
 
 If the wallet generated its own credentials, they exist only on this machine and cannot be recovered
 if lost. If the user asks how to back up, tell them to run
-`npx agentic-wallet-mcp@1.0.1 export-credentials` in their own terminal (the version is the wallet this plugin bundles; keep it in the command). **You cannot do this for them** —
+`npx agentic-wallet-mcp@1.0.2 export-credentials` in their own terminal (the version is the wallet this plugin bundles; keep it in the command). **You cannot do this for them** —
 it is deliberately not a tool, so that credentials never enter a conversation.

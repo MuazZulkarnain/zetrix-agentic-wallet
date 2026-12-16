@@ -10,12 +10,10 @@
  * A query that names claims, and a caller's own non-empty revealAttribute, are used exactly as before.
  */
 import { dcqlToRevealAttributes, flattenLeafPaths, orderRevealPaths } from '../clients/mbi-vp-adapter.js'
+import { AGENT_CERT_TEMPLATES, claimsUnder } from '../agent-cert-templates.js'
 import { defaultRevealFor, type VerifiableCredentialKind } from '../default-reveal.js'
 import { isVerifiedBirthcert } from './present-credential.js'
 import { ProveRefusal } from './prove-refusal.js'
-
-/** The claim roots of a Basic credential: `basicAgentCert` (Basic Agent Cert, testnet) and `aiBirthcert` (AI Birthcert, mainnet). */
-const BASIC_ROOTS = ['basicAgentCert', 'aiBirthcert'] as const
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
@@ -24,26 +22,20 @@ const leavesOf = (vc: unknown): string[] => flattenLeafPaths(isRecord(vc) ? vc.c
 /** Which credential this is, read from its claim root; undefined for any credential the wallet has no default claims for. */
 export function presentedCredentialKind(vc: unknown): VerifiableCredentialKind | undefined {
   if (isVerifiedBirthcert(vc)) return 'verified'
-  const subject = isRecord(vc) && isRecord(vc.credentialSubject) ? vc.credentialSubject : undefined
-  if (subject && BASIC_ROOTS.some((root) => isRecord(subject[root]))) return 'basic'
-  return undefined
+  return AGENT_CERT_TEMPLATES.some((t) => t.kind === 'basic' && claimsUnder(t, vc) !== undefined) ? 'basic' : undefined
 }
 
 /**
- * The default claims of `vc` that it actually holds, ordered as the credential signed them (the order MBI needs). The network's
- * own names come first; a credential still under the other network's root (a testnet one issued before the Agent Cert templates)
- * gets the names it carries. Undefined when the kind is unknown or the credential holds none of its default claims.
+ * The default claims of `vc` that it actually holds, ordered as the credential signed them (the order MBI needs). The set
+ * follows the credential's own claim root (Agent Cert, or the legacy AI Birthcert), not the network. Undefined when the kind
+ * is unknown or the credential holds none of its default claims. `network` is kept for callers; it no longer decides the set.
  */
-export function defaultClaimsFor(vc: unknown, network: string): string[] | undefined {
+export function defaultClaimsFor(vc: unknown, _network?: string): string[] | undefined {
   const kind = presentedCredentialKind(vc)
   if (kind === undefined) return undefined
   const leaves = new Set(leavesOf(vc))
-  const otherNetwork = network.includes('testnet') ? 'zetrix:mainnet' : 'zetrix:testnet'
-  for (const candidate of [defaultRevealFor(kind, network), defaultRevealFor(kind, otherNetwork)]) {
-    const held = candidate.filter((path) => leaves.has(path))
-    if (held.length > 0) return orderRevealPaths(held, vc)
-  }
-  return undefined
+  const held = defaultRevealFor(kind, vc).filter((path) => leaves.has(path))
+  return held.length > 0 ? orderRevealPaths(held, vc) : undefined
 }
 
 /** True when `path` names a claim of the credential, or a parent with claims under it. */

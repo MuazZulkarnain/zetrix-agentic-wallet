@@ -225,6 +225,16 @@ describe('createVerificationLink', () => {
     })
   })
 
+  it('sends a claim under a root with dots in it to MBI as its full path', async () => {
+    const { deps, mbi } = makeDeps()
+    const dotted = { credentialSubject: { 'basicAgentCert1.0.0': { agentName: 'a', agentPurpose: 'p' } } }
+
+    const result = await createVerificationLink({ vc: dotted, revealAttribute: ['basicAgentCert1.0.0.agentName'] }, deps)
+
+    expect(result).toMatchObject({ created: true, revealed: ['basicAgentCert1.0.0.agentName'] })
+    expect(mbi.createVp.mock.calls[0][0]).toMatchObject({ revealAttributes: ['basicAgentCert1.0.0.agentName'] })
+  })
+
   describe('a credential the named paths cannot be checked against', () => {
     // A parent path discloses everything under it. If the wallet cannot see the credential's attributes it cannot
     // tell a parent from a leaf, so it must refuse rather than send the path on and report it as one attribute.
@@ -232,7 +242,7 @@ describe('createVerificationLink', () => {
       ['has no credentialSubject', { id: 'no-subject' }],
       ['has a credentialSubject that is an array', { credentialSubject: [{ id: 'did:zid:h', agentIdentityCredential: { agentName: 'a' } }] }],
       ['is a JSON string', '{"credentialSubject":{"agentIdentityCredential":{"agentName":"a"}}}'],
-      ['has a dotted attribute name', { credentialSubject: { 'a.b': 1, a: { b: { c: 1 } } } }],
+      ['has a dotted attribute name that makes one path mean two things', { credentialSubject: { 'a.b': 1, a: { b: { c: 1 } } } }],
     ])('refuses named paths when the credential %s, before calling MBI', async (_label, badVc) => {
       const { deps, mbi } = makeDeps()
 

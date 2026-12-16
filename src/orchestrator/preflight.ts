@@ -136,6 +136,11 @@ export interface PreflightDeps {
    * absent, nothing is checked. Throws when it cannot tell.
    */
   findUnusedPayment?: () => Promise<{ agentName: string; linkOpen: boolean; settling?: true } | undefined>
+  /**
+   * Why this credential cannot be issued at all (a legacy AI Birthcert template), or undefined. Asked after the free
+   * held-credential check, so "you already have one" still answers, and before anything is priced.
+   */
+  issuanceRefusal?: (credential: string) => string | undefined
 }
 
 /**
@@ -201,6 +206,22 @@ export async function credentialPreflight(deps: PreflightDeps, input: PreflightI
       notChecked.push(
         `Whether this wallet already holds one could not be checked (${e instanceof Error ? e.message : String(e)}), so do not assume it does not.`,
       )
+    }
+  }
+
+  // Not issuable at all: say so instead of pricing it, so nothing (not even a quote) is asked of the issuer.
+  const refusal = deps.issuanceRefusal?.(input.credential)
+  if (refusal) {
+    return {
+      credential: input.credential,
+      ready: false,
+      ...(alreadyHeld ? { alreadyHeld } : {}),
+      ...(replacesExpired ? { replacesExpired } : {}),
+      balances: [],
+      blockers: [refusal],
+      notChecked,
+      nextStep: 'follow_message',
+      ...choice,
     }
   }
 

@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { checkVerifyLinkTemplate } from './verify-link-template.js'
 import { parsePaymentCaps } from './payment-guard.js'
 import type { GasPreference } from './accept-selection.js'
+import { MAINNET_AGENT_CERT_VERIFIED_TEMPLATE_ID, TESTNET_AGENT_CERT_VERIFIED_TEMPLATE_ID } from './agent-cert-templates.js'
 
 export interface AgenticWalletConfig {
   /** Wallet BE base URL — HSM holder-key sign (POST /wallet/hsm/sign-blob). Auto-derived from network when not set. */
@@ -177,7 +178,7 @@ export interface AgenticWalletConfig {
    */
   ssivcBaseUrl?: string
   /**
-   * The Verified AI Birthcert's on-chain templateId, distinct from the Basic Birthcert's.
+   * The Verified credential's on-chain templateId (Verified Agent Cert on both networks), distinct from the Basic one's.
    * Derived per network, both read from chain (see deriveAiBirthcertVerifiedTemplateId);
    * AI_BIRTHCERT_VERIFIED_TEMPLATE_ID overrides it.
    */
@@ -457,19 +458,15 @@ function deriveSsivcBaseUrl(network: string): string {
   return network.includes('testnet') ? 'https://ssivc-api-uat.myegdev2.com/api' : MAINNET_SSIVC_BASE_URL
 }
 
-/**
- * The mainnet `AI_BIRTHCERT_VERIFIED` templateId. Read from the mainnet template registry (ZTX3GqJM1U6ifMPonwD4fGvrgoTKJua7b2cKX)
- * on 2026-10-22: "Verified AI Birthcert", version 1.0.0, the same issuer as the testnet one.
- */
-export const MAINNET_AI_BIRTHCERT_VERIFIED_TEMPLATE_ID = 'did:zid:2d8f9476809fe20de103c43438f738a122ef53665e0b615b7414bdf1f1b19b52'
+export { LEGACY_MAINNET_VERIFIED_AI_BIRTHCERT_TEMPLATE_ID } from './agent-cert-templates.js'
 
 /**
- * The Verified credential's templateId. Testnet: Verified Agent Cert 1.1.0 (AZW Phase 1), read from the testnet template
- * registry on 2026-11-27; it replaced Verified AI Birthcert 1.0.0 (did:zid:9641ee92…). Mainnet keeps the Verified AI
- * Birthcert until mainnet Agent Cert templates are published. Both ids were read from chain.
+ * The Verified credential's templateId. Testnet: Verified Agent Cert 1.1.0 (AZW Phase 1); it replaced Verified AI Birthcert
+ * 1.0.0 (did:zid:9641ee92…). Mainnet: Verified Agent Cert 1.0.0 (see agent-cert-templates.ts); it replaced Verified AI
+ * Birthcert 1.0.0 (did:zid:2d8f9476…), whose held copies stay accepted. AI_BIRTHCERT_VERIFIED_TEMPLATE_ID overrides it.
  */
 function deriveAiBirthcertVerifiedTemplateId(network: string): string {
-  return network.includes('testnet') ? 'did:zid:6275ce616055a44632c86aeea9176232fb24f9a6c6d4fe0cf7c3f5de97ad2da4' : MAINNET_AI_BIRTHCERT_VERIFIED_TEMPLATE_ID
+  return network.includes('testnet') ? TESTNET_AGENT_CERT_VERIFIED_TEMPLATE_ID : MAINNET_AGENT_CERT_VERIFIED_TEMPLATE_ID
 }
 
 /**

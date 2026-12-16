@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > Entries for 0.5.0 and earlier were reconstructed from commit history when this file was
 > introduced in 0.6.0, so they summarise each release rather than being exhaustive.
 
+## [1.0.2] — 15 December 2026
+
+### Changed
+
+- **Mainnet now issues the Agent Cert templates, like testnet.** The Verified credential on mainnet is the Verified Agent Cert 1.0.0 (`did:zid:9496ff2191057a607ff9a05612f46db64938d77784b391d882693bfe337a0857`, claims under `verifiedAgentCert1.0.0`; `AI_BIRTHCERT_VERIFIED_TEMPLATE_ID` still overrides it) and the Basic one is the Basic Agent Cert 1.0.0 (`did:zid:f57f2270df54fab42e8ae95d21853bff5cd0ed755a668a3bf54e72d8a00bbe91`, claims under `basicAgentCert1.0.0`, pass design `did:zid:ff04c93a9906059ade4dfb95e724a1a47cdf43cf55bd3bfb121376958ab604c2`). The Basic one has the same attributes as testnet's; the Verified one names two differently (`dateOfBirth`, `evidenceVerificationDate`) and has no `ownerId` or `evidenceMethod`. Mainnet no longer derives `id` from `agentUsername` or checks `dob` and `countryOfOrigin`. Issuance, pricing, `get_template_schema`, `request_ai_birthcert_verification` and `credential_preflight` use them. A raw mainnet AI Birthcert template id is refused for new issuance (`subscribe_and_issue` and `credential_preflight`) with an error starting `AI_BIRTHCERT_RETIRED`, before anything is priced, paid or sent. Credentials already issued under the mainnet AI Birthcert templates stay accepted: they are found as held (including when renewing a Verified one), presented by `create_verification_qr` and `prove_identity`, and revealed under their own claim roots (`aiBirthcert.agentUsername`, `verifiedAiBirthcert.*`). Tool names and environment variables are unchanged. Testnet is unchanged.
+
+### Fixed
+
+- **Claims under a root with dots in its name can be disclosed one by one.** The mainnet Agent Cert roots carry the template version (`basicAgentCert1.0.0`, `verifiedAgentCert1.0.0`). `create_verification_qr` and `prove_identity` now read such a root as one key, recognise both credentials by it, and reveal their default claims. Named attributes are refused as ambiguous only when one path really names two attributes.
+
+### Known limitation
+
+- **`prove_identity` with a mainnet Agent Cert is not accepted yet.** The mainnet verification gateway does not recognise the new claim roots until it is updated. `create_verification_qr` does not go through that gateway.
+
 ## [1.0.1] — 3 December 2026
 
 ### Changed

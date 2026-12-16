@@ -98,4 +98,12 @@ describe('consentQuestion', () => {
   it('shows an unknown claim by its name rather than hiding it', () => {
     expect(consentQuestion('Acme', ['verifiedAgentCert.newThing'])).toContain('newThing')
   })
+
+  // The mainnet Verified Agent Cert 1.0.0 names these two keys differently from testnet's dob / evidenceDate.
+  it('asks about the mainnet Verified Agent Cert keys in plain words', () => {
+    const q = consentQuestion('Acme', ['verifiedAgentCert.dateOfBirth', 'verifiedAgentCert.evidenceVerificationDate'])
+    expect(q).toContain('your date of birth')
+    expect(q).toContain('the date your identity was checked')
+    expect(q).not.toMatch(/dateOfBirth|evidenceVerificationDate/)
+  })
 })

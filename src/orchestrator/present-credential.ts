@@ -1,11 +1,6 @@
+import { AGENT_CERT_TEMPLATES, claimsUnder } from '../agent-cert-templates.js'
 import { extractValidUntil, isVcValid, type VcCacheStore } from '../clients/vc-cache.js'
 import { ProveRefusal } from './prove-refusal.js'
-
-/**
- * The claim roots a Verified credential can carry: `verifiedAgentCert` (Verified Agent Cert, testnet) and
- * `verifiedAiBirthcert` (Verified AI Birthcert, mainnet until its Agent Cert templates are published).
- */
-const VERIFIED_ROOTS = ['verifiedAgentCert', 'verifiedAiBirthcert'] as const
 
 /**
  * True when the VC is a Verified credential: the owner's identity was verified at issuance (`ownerVerified` is exactly
@@ -13,13 +8,7 @@ const VERIFIED_ROOTS = ['verifiedAgentCert', 'verifiedAiBirthcert'] as const
  * presented.
  */
 export function isVerifiedBirthcert(vc: unknown): boolean {
-  if (typeof vc !== 'object' || vc === null) return false
-  const subject = (vc as Record<string, unknown>).credentialSubject
-  if (typeof subject !== 'object' || subject === null) return false
-  return VERIFIED_ROOTS.some((root) => {
-    const verified = (subject as Record<string, unknown>)[root]
-    return typeof verified === 'object' && verified !== null && (verified as Record<string, unknown>).ownerVerified === 'true'
-  })
+  return AGENT_CERT_TEMPLATES.some((t) => t.kind === 'verified' && claimsUnder(t, vc)?.ownerVerified === 'true')
 }
 
 const NOT_HELD =
@@ -37,6 +26,8 @@ export async function selectPresentableCredential(opts: {
   cache: VcCacheStore
   verifiedTemplateId: string
   explicitVc?: unknown
+  /** Other templates the same credential may still be cached under (the legacy Verified AI Birthcert), tried in order after it. */
+  alsoTemplateIds?: readonly string[]
   now?: Date
 }): Promise<{ vc: unknown; source: 'cache' | 'explicit' }> {
   const now = opts.now ?? new Date()
@@ -48,8 +39,14 @@ export async function selectPresentableCredential(opts: {
     return { vc: opts.explicitVc, source: 'explicit' }
   }
 
-  const entry = await opts.cache.get(opts.verifiedTemplateId)
-  if (!entry) throw new ProveRefusal('CREDENTIAL_NOT_HELD', NOT_HELD)
-  if (!isVcValid(entry, now)) throw new ProveRefusal('CREDENTIAL_EXPIRED', EXPIRED)
-  return { vc: entry.vc, source: 'cache' }
+  // The first valid one wins; an expired one is only reported when nothing valid is held under any of the templates.
+  let expired = false
+  for (const templateId of [opts.verifiedTemplateId, ...(opts.alsoTemplateIds ?? [])]) {
+    const entry = await opts.cache.get(templateId)
+    if (!entry) continue
+    if (isVcValid(entry, now)) return { vc: entry.vc, source: 'cache' }
+    expired = true
+  }
+  if (expired) throw new ProveRefusal('CREDENTIAL_EXPIRED', EXPIRED)
+  throw new ProveRefusal('CREDENTIAL_NOT_HELD', NOT_HELD)
 }

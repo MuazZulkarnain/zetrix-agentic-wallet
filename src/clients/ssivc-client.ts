@@ -19,6 +19,19 @@
 
 import type { PayRequirement } from './mbi-client.js'
 
+/**
+ * SSIVC 1.5's 422 for a request missing the owner fields. Testnet answers with an `errors` OBJECT keyed by field
+ * (`{"errors":{"ownerDid":"The owner did field is required.",...}}`); the older
+ * "ownerDid is required" list text is matched too.
+ */
+const OWNER_FIELDS = ['ownerDid', 'ownerConsent'] as const
+const OWNER_FIELDS_REQUIRED = /owner ?(Did|Consent)( field)? is required/i
+
+export const OWNER_FIELDS_REQUIRED_HINT =
+  'The credential service needs the owner\'s DID and the owner\'s agreement to be named as the agent\'s owner. Nothing ' +
+  'was created by this request. Ask the owner whether they agree to be named as the agent\'s owner, and only after an ' +
+  'explicit yes call request_agent_cert_verification again with the consentId it gives and approved: true'
+
 export type SsivcErrorKind =
   | 'payment_invalid'
   | 'facilitator_unavailable'
@@ -90,6 +103,10 @@ export interface SsivcSessionRequestBody {
    * SSIVC sets them (`ownerType` as the issuer, the other two from the identity check), so the wallet never sends them.
    */
   replacing?: true
+  /** The owner's DID (SSIVC 1.5): the one wallet_status shows. Signed like every other field. */
+  ownerDid?: string
+  /** SSIVC 1.5: `true` only when the owner agreed in chat to be named as the agent's owner. Signed. */
+  ownerConsent?: true
 }
 
 /** The raw x402 wire envelope from a phase-1 402 — not the SSIVC ResponseWrapper. */
@@ -109,6 +126,9 @@ export interface SsivcQuoteRequestBody {
   ownerReference: string
   /** Set (always `true`) only when the price asked is for a replacement of a held cert. Signed like the other fields. */
   replacing?: true
+  /** SSIVC 1.5 asks for these on the quote as well as on the session request. Signed. */
+  ownerDid?: string
+  ownerConsent?: true
   signedData: string
 }
 
@@ -353,12 +373,20 @@ export class SsivcClient {
     // page) never loses the classification a caller relies on (e.g. blob_already_settled mapping
     // to a clean { error } instead of an unhandled throw).
     let kind: SsivcErrorKind | undefined
+    let ownerFieldsMissing = false
     if (res.status === 409) kind = 'blob_already_settled'
     else if (res.status === 400 || res.status === 422) kind = 'validation'
     try {
       const j = JSON.parse(text) as SsivcEnvelope<unknown> & { error?: string }
       statusCode = j.status_code
-      msg = j.errors?.length ? j.errors.join('; ') : (j.message ?? j.error ?? text)
+      // `errors` is a list on most SSIVC refusals, but a field-keyed object on a validation 422.
+      const errors = j.errors as unknown
+      if (Array.isArray(errors) && errors.length) msg = errors.join('; ')
+      else if (errors && typeof errors === 'object' && !Array.isArray(errors) && Object.keys(errors).length) {
+        const byField = errors as Record<string, unknown>
+        msg = Object.entries(byField).map(([field, why]) => `${field}: ${Array.isArray(why) ? why.join(', ') : String(why)}`).join('; ')
+        ownerFieldsMissing = OWNER_FIELDS.some((field) => field in byField)
+      } else msg = j.message ?? j.error ?? text
       // Only a 409 that SSIVC itself labels 26: a bare/non-JSON 409 keeps the blob_already_settled
       // classification set above, which is the one that stays cautious about the money.
       if (res.status === 409 && statusCode === AGENT_NAME_IN_USE_STATUS_CODE) kind = 'agent_name_in_use'
@@ -376,6 +404,8 @@ export class SsivcClient {
     } catch {
       /* keep raw text; kind is already set above for the status-only cases */
     }
+    // SSIVC 1.5 refuses a request without the owner's DID or consent with a bare 422. Say what it means and what to do.
+    if (res.status === 422 && (ownerFieldsMissing || OWNER_FIELDS_REQUIRED.test(msg))) msg = `${msg}. ${OWNER_FIELDS_REQUIRED_HINT}`
     const prefix = context ? `${context} — ` : ''
     return new SsivcError(`${prefix}SSIVC request failed — HTTP ${res.status}: ${msg}`, res.status, statusCode, kind)
   }

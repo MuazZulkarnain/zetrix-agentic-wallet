@@ -36,6 +36,12 @@ export interface StoredSsivcSession {
    */
   replacing?: true
   /**
+   * `true` when the owner agreed to be named as the agent's owner for this request (SSIVC 1.5 `ownerConsent`). Kept with
+   * the record so a replayed receipt carries the same yes it was paid with. Absent on a record an older wallet wrote: its
+   * replay is sent without one, never with one the owner did not give.
+   */
+  ownerConsent?: true
+  /**
    * The `holderDid` this session was created under. This file is NOT
    * itself scoped per holder (unlike the VC cache, which is keyed under a per-holder directory) and
    * is never cleared once a session reaches `issued` — so after switching holders/accounts it can
@@ -79,6 +85,7 @@ function isStoredSessionShape(value: unknown): value is StoredSsivcSession {
     isAbsentOrString(v.agentPurpose) &&
     isAbsentOrString(v.ownerType) &&
     (v.replacing === undefined || v.replacing === true) &&
+    (v.ownerConsent === undefined || v.ownerConsent === true) &&
     isAbsentOrString(v.holderDid)
   )
 }

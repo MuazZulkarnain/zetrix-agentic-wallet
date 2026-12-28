@@ -770,6 +770,8 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
   "request_agent_cert_verification": {
     "description": [
       "Start a Verified Agent Cert issuance session with myid (owner identity check).",
+      "Where the credential service asks for it, the owner must first agree to be named as the agent's owner on the credential: the first call then returns { ownerConsentRequired: true, askUser, consentId, nextStep: \"ask_user_owner_consent\" } and nothing is sent, paid or started.",
+      "Ask the owner the askUser question, wait for their answer and never answer it for them, then call again with the same details and ownerConsent { consentId, approved }: approved true only for an explicit yes, false for a no (which stops with ownerConsentDeclined).",
       "The owner opens the link and picks there how to be checked, with MyDigital ID or Onfido: never choose for them or say it will be MyDigital ID.",
       "The MyID wallet is neither of these (it is only for the QR from create_verification_qr); never name one for the other.",
       "ALWAYS run credential_preflight for \"verified_agent_cert\" immediately before calling this, even if you checked earlier in the conversation — preflight is free, this tool can spend real funds when the check says a fee applies, and a balance the user topped up a minute ago is not the balance you read before that.",
@@ -835,6 +837,18 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
     ],
     "inputSchema.properties.agentPurpose.description": [
       "Optional — what this agent does, e.g. \"Negotiate and settle supplier invoices\".",
+    ],
+    "inputSchema.properties.ownerConsent.description": [
+      "The owner's answer to the askUser question of an ownerConsentRequired result.",
+      "Omit it on the first call.",
+      "Never infer it or answer for them.",
+      "A consentId from anywhere else is not an answer, and the question is asked again.",
+    ],
+    "inputSchema.properties.ownerConsent.properties.consentId.description": [
+      "The consentId from the ownerConsentRequired result this answer is for.",
+    ],
+    "inputSchema.properties.ownerConsent.properties.approved.description": [
+      "true only when the owner said yes in chat to that question; false when they said no.",
     ],
     "inputSchema.properties.gasPayer.description": [
       "Who pays network gas.",
@@ -918,6 +932,9 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
       "Tell the user a new one replaces the expired one; the request will ask them to agree to that, naming it.",
       "If a Verified result has `unusedPayment`, an earlier payment has not been used yet and the next link reuses it: no new payment is needed, so do not ask the user to agree to a fee for it, and follow its `note`.",
       "When a user asks for an Agent Cert and the request does not say which kind they want (Basic, which is self-declared, or Verified, where the owner's identity is checked), do not pick one: follow the `choice` note in the result, which is to run this check for both kinds, tell the user the difference in plain words, and ask which they prefer.",
+      "For \"verified_agent_cert\", where the credential service asks for the owner's agreement, the price is asked for only after it: the result first has ownerConsentRequired, the question in askUser and a consentId (nextStep ask_user_owner_consent).",
+      "When the user has not yet chosen between Basic and Verified, explain the difference first and ask the askUser question only once they choose Verified; then check again with ownerConsent { consentId, approved }.",
+      "The same answer is then passed to request_agent_cert_verification.",
       "The result also says what to do next in nextStep: confirm_kind_then_collect_details (an Agent Cert: ask Basic or Verified unless the user already said, then collect the details), collect_details, resolve_blockers or tell_user_already_held.",
     ],
     "inputSchema.properties.credential.description": [
@@ -929,6 +946,16 @@ export const EXPECTED_AGENT_TEXT: Record<string, Record<string, readonly string[
       "Optional, and only used for \"verified_agent_cert\".",
       "The fee does not depend on it, so omit it when pricing before the user has chosen a name — the wallet substitutes a placeholder purely to satisfy the server.",
       "Never present that placeholder as the name that will be used.",
+    ],
+    "inputSchema.properties.ownerConsent.description": [
+      "Only for \"verified_agent_cert\": the owner's answer to the askUser question of an ownerConsentRequired result.",
+      "Omit it on the first check; never infer it or answer for them.",
+    ],
+    "inputSchema.properties.ownerConsent.properties.consentId.description": [
+      "The consentId from the ownerConsentRequired result this answer is for.",
+    ],
+    "inputSchema.properties.ownerConsent.properties.approved.description": [
+      "true only when the owner said yes in chat to that question; false when they said no.",
     ],
     "inputSchema.properties.replacing.description": [
       "Set true ONLY when the user has explicitly said they want a replacement for the credential they already hold.",

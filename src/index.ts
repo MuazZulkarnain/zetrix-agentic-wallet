@@ -22,7 +22,7 @@ import { keypair } from 'zetrix-encryption-nodejs'
 import type { PayRequest as X402PayRequest, WalletConfigData, ZetrixNodeConfig } from 'x402-zetrix-client'
 import { X401Wallet, type ZetrixNetwork } from 'x401-zetrix-client'
 import { createNodeSdk, secureNodeForPaymentEngine } from './node-connection.js'
-import { loadConfig, resolveTokenAddress, knownTokensFor, isKnownNetwork, networkFromEnv, walletBeUrlForNetwork, type AgenticWalletConfig } from './config.js'
+import { loadConfig, resolveTokenAddress, knownTokensFor, isKnownNetwork, networkFromEnv, walletBeUrlForNetwork, ssivcOwnerFieldsForNetwork, type AgenticWalletConfig } from './config.js'
 import { resolveAssetSymbol, resolveAssetInfo, formatHumanAmount, fetchTokenInfo, type ContractQuery } from './clients/token-info-client.js'
 import { queryContract as runContractQuery, type ContractQueryInput, type ContractQueryResult } from './clients/contract-query-client.js'
 import {
@@ -1101,6 +1101,10 @@ export function buildToolList() {
       name: 'request_agent_cert_verification',
       description:
         'Start a Verified Agent Cert issuance session with myid (owner identity check). ' +
+        'Where the credential service asks for it, the owner must first agree to be named as the agent\'s owner on the credential: the first call then returns ' +
+        '{ ownerConsentRequired: true, askUser, consentId, nextStep: "ask_user_owner_consent" } and nothing is sent, paid or started. ' +
+        'Ask the owner the askUser question, wait for their answer and never answer it for them, then call again with the same details and ownerConsent { consentId, approved }: ' +
+        'approved true only for an explicit yes, false for a no (which stops with ownerConsentDeclined). ' +
         'The owner opens the link and picks there how to be checked, with MyDigital ID or Onfido: never choose for them or say it will be MyDigital ID. ' +
         'The MyID wallet is neither of these (it is only for the QR from create_verification_qr); never name one for the other. ' +
         'ALWAYS run credential_preflight for "verified_agent_cert" immediately before calling this, ' +
@@ -1224,6 +1228,17 @@ export function buildToolList() {
               'When the user answers with a name — even a short phrase, even one that repeats words from your question — that IS the name: use it as given and do not ask for it again, unless it was refused (for example already in use). Tidying it (spaces or capitals, say) is optional and never needed; if you do want to suggest a tidier form, ask and WAIT for their answer, and use the tidied form only after a yes. Never go ahead on a name, or on a payment, that the user has not agreed to. Any example you give is only an example of the format, not a suggestion to use.',
           },
           agentPurpose: { type: 'string', description: 'Optional — what this agent does, e.g. "Negotiate and settle supplier invoices".' },
+          ownerConsent: {
+            type: 'object',
+            properties: {
+              consentId: { type: 'string', description: 'The consentId from the ownerConsentRequired result this answer is for.' },
+              approved: { type: 'boolean', description: 'true only when the owner said yes in chat to that question; false when they said no.' },
+            },
+            required: ['consentId', 'approved'],
+            description:
+              'The owner\'s answer to the askUser question of an ownerConsentRequired result. Omit it on the first call. Never ' +
+              'infer it or answer for them. A consentId from anywhere else is not an answer, and the question is asked again.',
+          },
           gasPayer: {
             type: 'string',
             enum: ['sponsored', 'self'],
@@ -1323,6 +1338,9 @@ export function buildToolList() {
         'If a Verified result has `unusedPayment`, an earlier payment has not been used yet and the next link reuses it: ' +
         'no new payment is needed, so do not ask the user to agree to a fee for it, and follow its `note`. ' +
         'When a user asks for an Agent Cert and the request does not say which kind they want (Basic, which is self-declared, or Verified, where the owner\'s identity is checked), do not pick one: follow the `choice` note in the result, which is to run this check for both kinds, tell the user the difference in plain words, and ask which they prefer. ' +
+        'For "verified_agent_cert", where the credential service asks for the owner\'s agreement, the price is asked for only after it: the result first has ownerConsentRequired, the question in askUser and a consentId (nextStep ask_user_owner_consent). ' +
+        'When the user has not yet chosen between Basic and Verified, explain the difference first and ask the askUser question only once they choose Verified; ' +
+        'then check again with ownerConsent { consentId, approved }. The same answer is then passed to request_agent_cert_verification. ' +
         'The result also says what to do next in nextStep: confirm_kind_then_collect_details (an Agent Cert: ask Basic or Verified ' +
         'unless the user already said, then collect the details), collect_details, resolve_blockers or tell_user_already_held.',
       inputSchema: {
@@ -1348,6 +1366,17 @@ export function buildToolList() {
             description:
               'Set true ONLY when the user has explicitly said they want a replacement for the credential they already hold. Never infer it: ' +
               'without it, a credential the wallet already holds stops the check. For the Verified one, the price is then asked for as a replacement.',
+          },
+          ownerConsent: {
+            type: 'object',
+            properties: {
+              consentId: { type: 'string', description: 'The consentId from the ownerConsentRequired result this answer is for.' },
+              approved: { type: 'boolean', description: 'true only when the owner said yes in chat to that question; false when they said no.' },
+            },
+            required: ['consentId', 'approved'],
+            description:
+              'Only for "verified_agent_cert": the owner\'s answer to the askUser question of an ownerConsentRequired result. ' +
+              'Omit it on the first check; never infer it or answer for them.',
           },
         },
         required: ['credential'],
@@ -2072,6 +2101,21 @@ export function buildPayers(
 }
 
 /**
+ * The SSIVC 1.5 owner wiring of the Agent Cert flow, here rather than inline in main() so a test pins it per network:
+ * `ownerDid` (unset when the owner DID file cannot be read, so a request is refused rather than sent without it) and
+ * `ssivcOwnerFields` (testnet SSIVC takes the owner fields; mainnet's does not yet, see config.ts).
+ */
+export function buildSsivcOwnerWiring(
+  config: Pick<AgenticWalletConfig, 'network'>,
+  ownerDidResolution: { kind: 'ok'; ownerDid: string } | { kind: string },
+): { ownerDid: string | undefined; ssivcOwnerFields: boolean } {
+  return {
+    ownerDid: ownerDidResolution.kind === 'ok' ? (ownerDidResolution as { ownerDid: string }).ownerDid : undefined,
+    ssivcOwnerFields: ssivcOwnerFieldsForNetwork(config.network),
+  }
+}
+
+/**
  * The config-derived half of the Verified Agent Cert deps, extracted so it is observable.
  *
  * Written inline in `main()`, `settlementWaitBudgetMs: config.settlementWaitBudgetMs` could
@@ -2470,6 +2514,7 @@ async function main(): Promise<void> {
           publicKeyHex,
           address: zetrixAddress,
           holderDid,
+          ...buildSsivcOwnerWiring(config, ownerDidResolution),
           now: () => new Date(),
           sessionStore: ssivcSessionStore,
           cache: notifyOnVerifiedCertSaved(vcCache, config.agentCertVerifiedTemplateId, () => verifiedCertSaved()),

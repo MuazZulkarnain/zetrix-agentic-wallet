@@ -12,6 +12,7 @@
 
 import type { NextStep } from './next-step.js'
 import { createHash } from 'node:crypto'
+import { processOwnerConsentLedger, type OwnerConsentLedger } from './owner-consent-ledger.js'
 import { canonicalizeJson } from '../canonical-json.js'
 import { withSessionExpiry, sessionExpiryFields, type SessionExpiryFields } from './session-expiry.js'
 import {
@@ -80,6 +81,19 @@ export interface VerifyAgentCertDeps {
   address: string
   /** The agent holder's own DID — sent as `ownerReference`, and checked against a downloaded VC's `credentialSubject.id`. */
   holderDid: string
+  /**
+   * The owner's DID (the one wallet_status shows: OWNER_DID, else the stored or generated one), sent as `ownerDid` in every
+   * signed SSIVC request (SSIVC 1.5). Unset when the owner DID file cannot be read: a request is then refused before
+   * anything is sent, rather than sent for a different owner or none.
+   */
+  ownerDid: string | undefined
+  /**
+   * Whether this network's SSIVC takes the owner fields (see config.ts `ssivcOwnerFieldsForNetwork`). When true the owner is
+   * asked first and `ownerDid` + `ownerConsent` are sent signed; otherwise neither is asked for nor sent, as in 1.1.0.
+   */
+  ssivcOwnerFields: boolean
+  /** Where the owner's answers are kept (owner-consent-ledger.ts). Defaults to the process's own; tests pass a fresh one. */
+  ownerConsents?: OwnerConsentLedger
   /** Injectable clock so tests don't depend on wall-clock time. */
   now: () => Date
   sessionStore: SsivcSessionStore
@@ -210,6 +224,75 @@ export interface RequestAgentCertVerificationInput {
    * payment).
    */
   confirm?: unknown
+  /**
+   * The owner's answer to being named as the agent's owner on the credential (SSIVC 1.5 `ownerConsent`), where the network's
+   * SSIVC takes it: `{ consentId, approved }` with the consentId of an ownerConsentRequired result. Without a yes nothing is
+   * sent to SSIVC, a dry run included ({@link RequestVerificationOwnerConsentRequired}). A yes is sent signed as
+   * `ownerConsent: true` and kept with the session record so a replayed request carries it too.
+   */
+  ownerConsent?: unknown
+}
+
+/**
+ * A call made without the owner's yes (`ownerConsent { consentId, approved: true }` with this result's consentId). Nothing was
+ * sent to SSIVC, nothing was paid and no session was started: the owner must first agree to be named as the agent's owner.
+ */
+export interface RequestVerificationOwnerConsentRequired {
+  ownerConsentRequired: true
+  paidThisCall: false
+  nextStep: NextStep
+  askUser: string
+  /** What the answer is given with: `ownerConsent { consentId, approved }`. Only this result hands it out. */
+  consentId: string
+  message: string
+}
+
+/** The owner said no to being named as the agent's owner. Nothing was sent, paid or started. */
+export interface RequestVerificationOwnerConsentDeclined {
+  ownerConsentDeclined: true
+  paidThisCall: false
+  nextStep: NextStep
+  message: string
+}
+
+/**
+ * The agent name credential_preflight sends when the owner has not named the agent yet. A question asked for it names no
+ * agent, so its yes is not bound to a name until a real request uses it (see owner-consent-ledger.ts).
+ */
+export const PREFLIGHT_PLACEHOLDER_AGENT_PREFIX = 'preflight-quote-only-'
+
+/** The question asked before any SSIVC call (SSIVC 1.5 `ownerConsent`). */
+export function ownerConsentQuestion(agentName?: string): string {
+  const agent = agentName ? `the agent "${agentName}"` : 'this agent'
+  return (
+    `To get a Verified Agent Cert, you are named as the owner of ${agent} on the credential, and your identity is ` +
+    `checked by the credential service. Do you agree to be named as its owner?`
+  )
+}
+
+function ownerConsentRequired(consentId: string, agentName?: string): RequestVerificationOwnerConsentRequired {
+  return {
+    ownerConsentRequired: true,
+    paidThisCall: false,
+    nextStep: 'ask_user_owner_consent',
+    askUser: ownerConsentQuestion(agentName),
+    consentId,
+    message:
+      'Nothing was sent, paid or started. Ask the owner the askUser question in chat and wait for their answer; never ' +
+      'answer it for them. Then call again with the same details and ownerConsent { consentId, approved }: this consentId, ' +
+      'and approved true only for an explicit yes, false for a no.',
+  }
+}
+
+function ownerConsentDeclined(): RequestVerificationOwnerConsentDeclined {
+  return {
+    ownerConsentDeclined: true,
+    paidThisCall: false,
+    nextStep: 'follow_message',
+    message:
+      'The owner declined to be named as the agent\'s owner, so nothing was sent, paid or started. A Verified Agent Cert ' +
+      'cannot be issued without it. Tell the user and do not ask again unless they bring it up.',
+  }
 }
 
 /**
@@ -375,6 +458,8 @@ export type RequestVerificationResult =
     })
   | RequestVerificationFailure
   | RequestVerificationNeedsConfirmation
+  | RequestVerificationOwnerConsentRequired
+  | RequestVerificationOwnerConsentDeclined
   | { quote: VerificationQuote }
   | RequestVerificationPending
   | ExistingVerifiedVcBlocked
@@ -1483,7 +1568,7 @@ export async function requestAgentCertVerification(
  * strand a model that follows the field (review R2).
  */
 function withNextStep(result: RequestVerificationResult): RequestVerificationResult {
-  if ('needsConfirmation' in result) return result
+  if ('needsConfirmation' in result || 'ownerConsentRequired' in result || 'ownerConsentDeclined' in result) return result
   if ('error' in result) return { ...result, nextStep: 'follow_message' }
   if ('existingVerifiedVc' in result) {
     // BR-13: the question names the cert being replaced, and says when it has expired.
@@ -1625,12 +1710,33 @@ async function requestAgentCertVerificationInner(
         `real payment. Decide which one you meant and call again with only that.`,
     }
   }
-  if (input.dryRun) return quoteVerification(deps, agentName, input)
+  // SSIVC 1.5, where the network's SSIVC takes it: nothing is sent, a price check included, before the owner agrees to be
+  // named as the agent's owner. From here on `ownerConsent` is the plain `true` the wire and the session record carry, set
+  // only for that yes; elsewhere it is dropped, so neither the record nor a request carries it.
+  if (deps.ssivcOwnerFields) {
+    if (!deps.ownerDid) return { error: OWNER_DID_UNAVAILABLE_ERROR }
+    const ledger = deps.ownerConsents ?? processOwnerConsentLedger
+    const named = !agentName.startsWith(PREFLIGHT_PLACEHOLDER_AGENT_PREFIX)
+    const binding = { ownerDid: deps.ownerDid, holderDid: deps.holderDid, ...(named ? { agentName } : {}) }
+    const answer = ledger.read(input.ownerConsent, binding, deps.now())
+    if (answer === 'no') return ownerConsentDeclined()
+    if (answer !== 'yes') return ownerConsentRequired(ledger.issue(binding, deps.now()), named ? agentName : undefined)
+  }
+  const consented: RequestAgentCertVerificationInput = { ...input, ownerConsent: deps.ssivcOwnerFields ? true : undefined }
+  if (consented.dryRun) return quoteVerification(deps, agentName, consented)
 
   // withRequestLock must be the very next thing that happens, before any await, so a second
   // concurrent call queues behind this one instead of racing it — see its docstring.
-  return withRequestLock(() => requestAgentCertVerificationLocked(deps, agentName, input))
+  const result = await withRequestLock(() => requestAgentCertVerificationLocked(deps, agentName, consented))
+  // One yes starts at most one session: it is used up once a session exists, not by a price check or a confirmation step.
+  if (deps.ssivcOwnerFields && 'sessionId' in result) (deps.ownerConsents ?? processOwnerConsentLedger).consume(input.ownerConsent)
+  return result
 }
+
+/** The owner DID file exists but cannot be read (see index.ts), so the wallet has no owner DID to send. */
+export const OWNER_DID_UNAVAILABLE_ERROR =
+  'The wallet has no owner DID to send: its owner DID file cannot be read (the wallet logged why when it started). ' +
+  'Nothing was sent, paid or started. Tell the owner to fix or remove that file, or to set OWNER_DID, then restart the wallet.'
 
 /**
  * The one optional detail the owner may supply (PRD v1.3.2 BR-02): `agentPurpose`. `ownerType`, `ownerVerified` and
@@ -1646,7 +1752,7 @@ function ownerSuppliedFields(source: { agentPurpose?: unknown }): Record<string,
 }
 
 /** The optional session-request fields, absent ones omitted. */
-type OptionalRequestFields = { agentPurpose?: string; replacing?: true }
+type OptionalRequestFields = { agentPurpose?: string; replacing?: true; ownerConsent?: true }
 
 /**
  * The optional request fields: the owner's details, plus `replacing: true` for a replacement (BR-07).
@@ -1655,8 +1761,14 @@ type OptionalRequestFields = { agentPurpose?: string; replacing?: true }
  * store-driven replay in {@link checkAgentCertVerification}. If they ever drift, a replayed body
  * stops matching what the user paid for — the exact silent data loss this ticket exists to prevent.
  */
-function optionalRequestFields(source: { agentPurpose?: unknown; replacing?: unknown }): OptionalRequestFields {
-  return { ...ownerSuppliedFields(source), ...(source.replacing === true ? { replacing: true as const } : {}) }
+function optionalRequestFields(source: { agentPurpose?: unknown; replacing?: unknown; ownerConsent?: unknown }): OptionalRequestFields {
+  return {
+    ...ownerSuppliedFields(source),
+    ...(source.replacing === true ? { replacing: true as const } : {}),
+    // Only a yes the owner gave on a request, or one stored with the record it was given for: a record written before
+    // the wallet asked has none, and a replay of it is sent without one rather than with one made up.
+    ...(source.ownerConsent === true ? { ownerConsent: true as const } : {}),
+  }
 }
 
 /**
@@ -1691,7 +1803,7 @@ async function buildSessionBody(
   // Narrowed to exactly what it uses, so advanceQueuedSettlement no longer needs a
   // `deps as VerifyAgentCertDeps` cast to call it — that cast re-widened the very type whose
   // narrowness is what makes "check_ cannot pay" structural rather than a promise.
-  deps: Pick<VerifyAgentCertDeps, 'publicKeyHex' | 'address' | 'now' | 'holderDid' | 'signHexBlob'>,
+  deps: Pick<VerifyAgentCertDeps, 'publicKeyHex' | 'address' | 'now' | 'holderDid' | 'ownerDid' | 'ssivcOwnerFields' | 'signHexBlob'>,
   agentName: string,
   input: RequestAgentCertVerificationInput,
 ): Promise<SsivcSessionRequestBody> {
@@ -1703,7 +1815,11 @@ async function buildSessionBody(
     id: agentName,
     ownerReference: deps.holderDid,
   }
+  // SSIVC 1.5: the owner's DID, signed like the rest. `ownerConsent` comes with the optional fields below. Neither is sent
+  // where the network's SSIVC does not take them, not even on a replay of a record saved with a yes.
+  if (deps.ssivcOwnerFields && deps.ownerDid) fields.ownerDid = deps.ownerDid
   Object.assign(fields, optionalRequestFields(input))
+  if (!deps.ssivcOwnerFields) delete fields.ownerConsent
 
   // signedData covers every field above (never signedData itself) — see canonical-json.ts.
   const digestHex = createHash('sha256').update(canonicalizeJson(fields), 'utf8').digest('hex')
@@ -1716,14 +1832,18 @@ async function buildSessionBody(
  * verifies the signature over the fields it receives, so this signs exactly these.
  */
 async function buildQuoteBody(
-  deps: Pick<VerifyAgentCertDeps, 'publicKeyHex' | 'address' | 'now' | 'holderDid' | 'signHexBlob'>,
+  deps: Pick<VerifyAgentCertDeps, 'publicKeyHex' | 'address' | 'now' | 'holderDid' | 'ownerDid' | 'ssivcOwnerFields' | 'signHexBlob'>,
   replacing: boolean,
+  ownerConsent: boolean,
 ): Promise<SsivcQuoteRequestBody> {
   const fields = {
     publicKey: deps.publicKeyHex,
     address: deps.address,
     timestamp: isoSeconds(deps.now()),
     ownerReference: deps.holderDid,
+    // SSIVC 1.5 asks for both on the quote too, though its OpenAPI lists them only on the session request.
+    ...(deps.ssivcOwnerFields && deps.ownerDid ? { ownerDid: deps.ownerDid } : {}),
+    ...(deps.ssivcOwnerFields && ownerConsent ? { ownerConsent: true as const } : {}),
     // BR-07: a replacement's price is asked for as a replacement.
     ...(replacing ? { replacing: true as const } : {}),
   }
@@ -1736,9 +1856,9 @@ async function buildQuoteBody(
  * What SSIVC says a session costs, from its quote, which creates nothing and needs no name. `undefined` when this SSIVC has
  * no quote, so the caller uses the 402 check.
  */
-async function readSsivcQuote(deps: VerifyAgentCertDeps, replacing: boolean): Promise<SsivcQuote | undefined> {
+async function readSsivcQuote(deps: VerifyAgentCertDeps, replacing: boolean, ownerConsent: boolean): Promise<SsivcQuote | undefined> {
   if (typeof deps.ssivc.quoteSession !== 'function') return undefined
-  return deps.ssivc.quoteSession(await buildQuoteBody(deps, replacing))
+  return deps.ssivc.quoteSession(await buildQuoteBody(deps, replacing, ownerConsent))
 }
 
 /**
@@ -1775,7 +1895,7 @@ async function quoteVerification(
   // A replacement's price only when there is a held cert to replace, valid or expired: the agent's word
   // alone is not enough, as on the paid path.
   const replacing = input.replacing === true && (await holdsVerifiedVc(deps))
-  const priced = await readSsivcQuote(deps, replacing)
+  const priced = await readSsivcQuote(deps, replacing, input.ownerConsent === true)
   if (!priced) {
     // This SSIVC has no quote route, so the only way to see its price is a session request. That request never carries the
     // user's name or details: a session SSIVC makes from it would hold the name, and the user's real request would then be
@@ -1784,6 +1904,7 @@ async function quoteVerification(
       agentName: '',
       gasPayer: input.gasPayer,
       replacing: replacing || undefined,
+      ownerConsent: input.ownerConsent === true || undefined,
     })
     // SSIVC is not charging, so the probe made a session nobody will receive. It is dropped, and reported as what it is: a
     // free price.
@@ -1882,7 +2003,7 @@ async function startFreeSession(
   if (typeof deps.ssivc.quoteSession !== 'function' || typeof deps.ssivc.startSession !== 'function') return undefined
   let priced: SsivcQuote | undefined
   try {
-    priced = await readSsivcQuote(deps, input.replacing === true)
+    priced = await readSsivcQuote(deps, input.replacing === true, input.ownerConsent === true)
   } catch {
     // Cannot tell. The paying path asks the user before it pays, so not knowing is safe there.
     return undefined
@@ -2760,7 +2881,7 @@ async function payOrReplayLocked(
 async function advanceQueuedSettlement(
   deps: Pick<
     VerifyAgentCertDeps,
-    'ssivc' | 'sessionStore' | 'signHexBlob' | 'publicKeyHex' | 'address' | 'holderDid' | 'now' | 'sleep' | 'maxSettlementAttempts' | 'settlementWaitBudgetMs' | 'settlementStuckAfterMs'
+    'ssivc' | 'sessionStore' | 'signHexBlob' | 'publicKeyHex' | 'address' | 'holderDid' | 'ownerDid' | 'ssivcOwnerFields' | 'now' | 'sleep' | 'maxSettlementAttempts' | 'settlementWaitBudgetMs' | 'settlementStuckAfterMs'
   >,
   stored: StoredSsivcSession,
 ): Promise<CheckVerificationResult> {
@@ -3181,6 +3302,9 @@ type CheckDeps = Pick<
     // never pays — `pay` is deliberately NOT in this list, so a replay cannot spend by construction.
     | 'signHexBlob'
     | 'publicKeyHex'
+    // The replayed request carries the owner fields exactly as the paid one did (or neither, where SSIVC does not take them).
+    | 'ownerDid'
+    | 'ssivcOwnerFields'
     | 'now'
     | 'sleep'
     | 'maxSettlementAttempts'

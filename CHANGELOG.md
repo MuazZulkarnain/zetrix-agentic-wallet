@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > Entries for 0.5.0 and earlier were reconstructed from commit history when this file was
 > introduced in 0.6.0, so they summarise each release rather than being exhaustive.
 
+## [1.1.1] — 28 December 2026
+
+### Fixed
+
+- **On testnet, a Verified Agent Cert is requested only after the owner agrees to be named as its owner, and the wallet sends that agreement.** Testnet's credential service now refuses a quote or session without the owner's DID and the owner's consent ("ownerDid is required"), so no Verified Agent Cert could be requested there. On testnet, `request_agent_cert_verification` and `credential_preflight` first return `ownerConsentRequired`, the question in `askUser`, a `consentId` and `nextStep: "ask_user_owner_consent"`, and send, pay and start nothing. The agent asks the owner and calls again with the new input `ownerConsent: { consentId, approved }`, as `prove_identity` does; only a yes with that `consentId` lets the call reach the credential service, and then `ownerDid` and `ownerConsent` are sent, signed, on the quote and the session request. A no stops with `ownerConsentDeclined`. Each question gets its own `consentId`, which is good for 15 minutes, for this owner, this wallet and the agent the question named (a question asked before the agent has a name is bound to the first name a request uses it with). A yes starts at most one session, a no cannot be turned into a yes with the same id, and a restart asks again. A settled payment whose session was saved by an earlier wallet is retried without `ownerConsent`, never with an assumed yes. The service's refusal for missing owner fields now says what to do. Mainnet is unchanged: its credential service does not take these fields yet (it refuses the signature when they are sent), so there the wallet asks nothing and sends neither, until mainnet is upgraded.
+
 ## [1.1.0] — 24 December 2026
 
 ### Security

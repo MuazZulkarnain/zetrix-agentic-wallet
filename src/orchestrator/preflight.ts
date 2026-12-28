@@ -21,6 +21,7 @@ import type { NextStep } from './next-step.js'
 import { aiBirthcertRetiredPreflightMessage, type HeldAiBirthcert } from '../retired-ai-birthcert.js'
 import { capRaiseHintShort, describePaymentCap, describePolicyGovernedCap, type PaymentCapDescription } from '../payment-guard.js'
 import type { TokenBalanceResult } from '../clients/token-balance-client.js'
+import { ownerConsentQuestion, PREFLIGHT_PLACEHOLDER_AGENT_PREFIX } from './verify-agent-cert.js'
 
 /** The Verified Agent Cert (myid SSIVC), as opposed to a template-issued credential. */
 export const VERIFIED_AGENT_CERT = 'verified_agent_cert'
@@ -73,6 +74,16 @@ export interface HeldCredential {
 
 export interface PreflightResult {
   credential: string
+  /**
+   * Verified only: the owner has not yet agreed to be named as the agent's owner, so the price was not asked for (SSIVC 1.5
+   * refuses a quote without that yes). `askUser` is the question; check again with `ownerConsent { consentId, approved }`.
+   */
+  ownerConsentRequired?: true
+  askUser?: string
+  /** With ownerConsentRequired: the id the owner's answer is given with. */
+  consentId?: string
+  /** Verified only: the owner said no to being named as the agent's owner, so the price was not asked for. */
+  ownerConsentDeclined?: true
   /**
    * Set when the wallet already holds a valid copy of this credential. Without `replacing` that stops preflight (nothing
    * is priced and `ready` is false); with it, preflight carries on and this says what would be replaced.
@@ -129,6 +140,12 @@ export interface PreflightInput {
    * stops preflight.
    */
   replacing?: boolean
+  /**
+   * Verified only: the owner's answer to being named as the agent's owner on the credential, as
+   * `{ consentId, approved }` with the consentId an earlier `ownerConsentRequired` result gave. Anything else (a bare
+   * `true` included) is not an answer: the price is not asked for and the result asks the question instead.
+   */
+  ownerConsent?: unknown
 }
 
 export interface PreflightDeps {
@@ -139,7 +156,7 @@ export interface PreflightDeps {
   /** An old AI Birthcert of this Agent Cert kind the wallet still holds. Optional: absent, nothing is said about one. */
   findRetiredHeld?: (kind: AgentCertKind) => Promise<HeldAiBirthcert | undefined>
   /** `requestAgentCertVerification` with `dryRun`, returning `{ quote }` or `{ error }`. */
-  quoteVerified: (input: { agentName: string; dryRun: true; replacing?: true }) => Promise<Record<string, unknown>>
+  quoteVerified: (input: { agentName: string; dryRun: true; replacing?: true; ownerConsent?: unknown }) => Promise<Record<string, unknown>>
   /** `subscribeAndIssue` with `dryRun`, returning `{ quote, schema? }` or `{ reason }`. */
   quoteTemplate: (templateId: string) => Promise<Record<string, unknown>>
   queryTokenBalance: (token: string) => Promise<TokenBalanceResult>
@@ -164,7 +181,7 @@ export interface PreflightDeps {
  * shows this string to them or reuses it at issuance.
  */
 function placeholderAgentName(): string {
-  return `preflight-quote-only-${Date.now()}`
+  return `${PREFLIGHT_PLACEHOLDER_AGENT_PREFIX}${Date.now()}`
 }
 
 export async function credentialPreflight(deps: PreflightDeps, input: PreflightInput): Promise<PreflightResult> {
@@ -277,8 +294,46 @@ async function preflightOf(deps: PreflightDeps, input: PreflightInput): Promise<
         dryRun: true,
         // The price of a replacement is asked for as one, and only when there is a held cert to replace.
         ...(alreadyHeld?.replacing || replacesExpired ? { replacing: true as const } : {}),
+        ...(input.ownerConsent !== undefined ? { ownerConsent: input.ownerConsent } : {}),
       })
     : await deps.quoteTemplate(input.credential)
+
+  if (isVerified && quoted.ownerConsentRequired === true) {
+    // SSIVC 1.5 gives no price before the owner's yes, so neither the fee nor the balances it needs were read.
+    return {
+      credential: input.credential,
+      ready: false,
+      balances: [],
+      ...(alreadyHeld ? { alreadyHeld } : {}),
+      ...(replacesExpired ? { replacesExpired } : {}),
+      ...(unusedPayment ? { unusedPayment } : {}),
+      ownerConsentRequired: true,
+      askUser: ownerConsentQuestion(input.agentName?.trim() || undefined),
+      ...(typeof quoted.consentId === 'string' ? { consentId: quoted.consentId } : {}),
+      blockers: ["The owner has not yet agreed to be named as the agent's owner, so the price was not asked for."],
+      notChecked: [
+        ...notChecked,
+        "The fee and the balances it needs: the credential service gives the price only after the owner agrees to be named as the agent's owner.",
+        ...uncheckable(isVerified),
+      ],
+      nextStep: 'ask_user_owner_consent',
+      ...choice,
+    }
+  }
+
+  if (isVerified && quoted.ownerConsentDeclined === true) {
+    return {
+      credential: input.credential,
+      ready: false,
+      balances: [],
+      ...(alreadyHeld ? { alreadyHeld } : {}),
+      ownerConsentDeclined: true,
+      blockers: ["The owner declined to be named as the agent's owner, so a Verified Agent Cert cannot be issued and the price was not asked for."],
+      notChecked: [...notChecked, ...uncheckable(isVerified)],
+      nextStep: 'follow_message',
+      ...choice,
+    }
+  }
 
   const quote = quoted.quote as
     | { asset?: string; maxAmountRequired?: string; payTo?: string; gasModel?: string; paymentRequired?: boolean }

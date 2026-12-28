@@ -6,6 +6,11 @@
 export type NextStep =
   /** Tell the user the price and ask; call again with `confirm` set to that quote (quoteId included) only after their explicit yes. */
   | 'ask_user_to_confirm_payment'
+  /**
+   * Ask the owner the `askUser` question (whether they agree to be named as the agent's owner on a Verified Agent Cert);
+   * call again with `ownerConsent { consentId, approved }` (approved true only for an explicit yes).
+   */
+  | 'ask_user_owner_consent'
   /** Show the verification link and how long it is open; ask the user to message back once done. */
   | 'show_link_and_wait'
   /** The user already holds this credential: show it and ask whether to keep it or replace it. */

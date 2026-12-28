@@ -218,6 +218,15 @@ function deriveNodeHost(network: string): string {
 }
 
 /**
+ * Whether this network's SSIVC takes the SSIVC 1.5 owner fields (`ownerDid`, `ownerConsent`) on /quote and /sessions. Testnet
+ * requires them (a 422 without them). Mainnet SSIVC is still on the earlier contract and refuses the signature when they are
+ * sent, so there the wallet asks no consent and sends neither, as 1.1.0 did, until mainnet SSIVC is upgraded: then add it here.
+ */
+export function ssivcOwnerFieldsForNetwork(network: string): boolean {
+  return isTestnet(network)
+}
+
+/**
  * Whether an owner's policy may stand the default per-call cap aside. The wallet cannot ask Wallet BE whether it is
  * enforcing policies, and on a network where it is not, a policy that governs an asset removes the only limit the wallet had,
  * because the wallet never compares a payment with the policy's own limit. So the answer is per network, on for testnet and
